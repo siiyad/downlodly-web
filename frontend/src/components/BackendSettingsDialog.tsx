@@ -166,7 +166,7 @@ export function BackendSettingsDialog({
             onClick={() => testConnection(draftUrl)}
           >
             <RefreshCw size={15} aria-hidden="true" />
-            <span>{probeStatus.checking ? "Checking..." : "Test /health"}</span>
+            <span>{probeStatus.checking ? "Checking..." : "Test /api/health"}</span>
           </button>
 
           <div className="flex gap-2">

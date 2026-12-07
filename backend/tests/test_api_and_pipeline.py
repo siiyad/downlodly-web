@@ -253,16 +253,21 @@ def test_fastapi_health_probe_and_job_lifecycle(tmp_path: Path) -> None:
             }
 
     with TestClient(app) as client:
-        health = client.get("/health")
+        health = client.get("/api/health")
         assert health.status_code == 200
         body = health.json()
         assert body["status"] == "ok"
+        assert body["ffmpeg"] is True
         assert body["ffmpeg_version"] != "unavailable"
 
-        # SSRF rejection via API
-        bad_probe = client.post("/api/probe", json={"url": "http://127.0.0.1:9000/test.m3u8"})
-        assert bad_probe.status_code == 422
-        assert bad_probe.json()["error"]["code"] == "UNSAFE_URL"
+        # SSRF rejection via API must return 400
+        for ssrf_url in (
+            "http://127.0.0.1:9000/test.m3u8",
+            "http://169.254.169.254/latest/meta-data/",
+        ):
+            bad_probe = client.post("/api/probe", json={"url": ssrf_url})
+            assert bad_probe.status_code == 400
+            assert bad_probe.json()["error"]["code"] == "UNSAFE_URL"
 
         with (
             patch("app.security.socket.getaddrinfo", return_value=[(2, 1, 6, "", ("93.184.216.34", 443))]),
@@ -320,3 +325,90 @@ def test_fastapi_health_probe_and_job_lifecycle(tmp_path: Path) -> None:
             del_res = client.delete(f"/api/jobs/{job_id}")
             assert del_res.status_code == 200
             assert client.get(f"/api/jobs/{job_id}").status_code == 404
+
+
+def test_real_mux_hls_stream_ffprobe_and_cleanup(tmp_path: Path) -> None:
+    """Real network HLS test: probe Mux m3u8, download lowest stream, trim via FFmpeg, verify via ffprobe, and cleanup."""
+    import json
+
+    mux_url = "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8"
+    settings = Settings(data_dir=tmp_path)
+    app = create_app(settings)
+
+    with TestClient(app) as client:
+        probe_res = client.post("/api/probe", json={"url": mux_url})
+        assert probe_res.status_code == 200
+        probe_data = probe_res.json()
+        assert probe_data["source_type"] == "hls"
+        assert len(probe_data["formats"]) >= 1
+
+        # Select lowest-bitrate format to keep network transfer minimal in CI/tests
+        lowest_fmt = min(
+            probe_data["formats"],
+            key=lambda f: (f.get("height") or 9999, f.get("tbr_kbps") or 999999),
+        )
+
+        create_res = client.post(
+            "/api/jobs",
+            json={
+                "url": mux_url,
+                "mode": "hls_remux",
+                "format_id": lowest_fmt["format_id"],
+                "container": "mp4",
+                "clip_start": "0",
+                "clip_end": "3",
+                "embed_metadata": True,
+                "embed_thumbnail": False,
+                "organization": {
+                    "folder_template": "by_creator",
+                    "custom_title": "Mux HLS QA",
+                    "custom_artist": "Mux Test",
+                },
+            },
+        )
+        assert create_res.status_code == 202
+        job_id = create_res.json()["job_id"]
+
+        final_job = None
+        for _ in range(180):
+            status_res = client.get(f"/api/jobs/{job_id}")
+            assert status_res.status_code == 200
+            final_job = status_res.json()
+            if final_job["status"] in ("completed", "failed"):
+                break
+            time.sleep(0.5)
+
+        assert final_job is not None
+        assert final_job["status"] == "completed", f"Job failed: {final_job.get('error')}"
+        assert len(final_job["outputs"]) == 1
+
+        dl_res = client.get(f"/api/jobs/{job_id}/download")
+        assert dl_res.status_code == 200
+        downloaded_mp4 = tmp_path / "verified_mux.mp4"
+        downloaded_mp4.write_bytes(dl_res.content)
+
+        # Validate container and streams using ffprobe
+        probe_out = subprocess.check_output(
+            [
+                "ffprobe",
+                "-v",
+                "error",
+                "-show_entries",
+                "format=format_name,duration",
+                "-show_entries",
+                "stream=codec_type,codec_name",
+                "-of",
+                "json",
+                str(downloaded_mp4),
+            ],
+            text=True,
+        )
+        ff_info = json.loads(probe_out)
+        codec_types = {s["codec_type"] for s in ff_info.get("streams", [])}
+        assert "video" in codec_types
+        assert float(ff_info["format"]["duration"]) > 0.5
+
+        # Cleanup temp artifacts and verify removal
+        del_res = client.delete(f"/api/jobs/{job_id}")
+        assert del_res.status_code == 200
+        assert not (settings.jobs_dir / job_id).exists()

@@ -5,8 +5,8 @@ import { useState, type FormEvent } from "react";
 
 const SAMPLE_STREAMS: ReadonlyArray<{ label: string; url: string }> = [
   {
-    label: "Big Buck Bunny (MP4)",
-    url: "https://www.w3schools.com/html/mov_bbb.mp4",
+    label: "Sintel Open Trailer (MP4)",
+    url: "https://media.w3.org/2010/05/sintel/trailer.mp4",
   },
   {
     label: "Mux Public Stream (HLS m3u8)",

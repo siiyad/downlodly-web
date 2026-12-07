@@ -29,7 +29,10 @@ class Settings(BaseSettings):
     app_name: str = "Downlodly API"
     app_version: str = "1.0.0"
     data_dir: Path = _default_data_dir()
-    cors_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
+    cors_origins: str = os.getenv(
+        "ALLOWED_ORIGINS",
+        os.getenv("DOWNLODLY_CORS_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000"),
+    )
     cors_origin_regex: str = r"^https://[a-zA-Z0-9-]+\.vercel\.app$"
     max_concurrent_jobs: int = 2
     job_ttl_seconds: int = 7200

@@ -10,7 +10,11 @@ import type {
 const STORAGE_KEY = "downlodly.apiBaseUrl";
 
 export function getDefaultApiBaseUrl(): string {
-  return (process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000").replace(/\/+$/, "");
+  return (
+    process.env.NEXT_PUBLIC_API_BASE_URL ||
+    process.env.NEXT_PUBLIC_API_URL ||
+    "http://localhost:8000"
+  ).replace(/\/+$/, "");
 }
 
 export function loadSavedApiBaseUrl(): string {
@@ -72,7 +76,7 @@ async function parseError(res: Response): Promise<ApiClientError> {
 }
 
 export async function fetchHealth(baseUrl: string): Promise<HealthResponse> {
-  const res = await fetch(`${baseUrl}/health`, {
+  const res = await fetch(`${baseUrl}/api/health`, {
     method: "GET",
     cache: "no-store",
   });

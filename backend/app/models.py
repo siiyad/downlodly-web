@@ -189,6 +189,8 @@ class HealthResponse(BaseModel):
     status: str
     app: str
     version: str
+    ffmpeg: bool
+    yt_dlp: bool
     yt_dlp_version: str
     ffmpeg_version: str
     active_jobs: int

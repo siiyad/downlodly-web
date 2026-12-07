@@ -158,6 +158,8 @@ export interface HealthResponse {
   status: string;
   app: string;
   version: string;
+  ffmpeg: boolean;
+  yt_dlp: boolean;
   yt_dlp_version: string;
   ffmpeg_version: string;
   active_jobs: number;

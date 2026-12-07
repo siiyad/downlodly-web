@@ -84,7 +84,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.exception_handler(UnsafeURLError)
     async def _unsafe_url_handler(_request: Request, exc: UnsafeURLError) -> JSONResponse:
-        return _error_response(422, "UNSAFE_URL", str(exc))
+        return _error_response(400, "UNSAFE_URL", str(exc))
 
     @app.exception_handler(UnsafePathError)
     async def _unsafe_path_handler(_request: Request, exc: UnsafePathError) -> JSONResponse:
@@ -103,14 +103,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {"service": cfg.app_name, "version": cfg.app_version, "health": "/health"}
 
     @app.get("/health", response_model=HealthResponse)
+    @app.get("/api/health", response_model=HealthResponse)
     async def health() -> HealthResponse:
         usage = shutil.disk_usage(cfg.data_dir)
+        ffmpeg_ver = _get_ffmpeg_version()
         return HealthResponse(
             status="ok",
             app=cfg.app_name,
             version=cfg.app_version,
+            ffmpeg=ffmpeg_ver != "unavailable",
+            yt_dlp=True,
             yt_dlp_version=yt_dlp.version.__version__,
-            ffmpeg_version=_get_ffmpeg_version(),
+            ffmpeg_version=ffmpeg_ver,
             active_jobs=manager.active_count(),
             total_jobs=len(manager.jobs),
             disk_free_bytes=usage.free,
