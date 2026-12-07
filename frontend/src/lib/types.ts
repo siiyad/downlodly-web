@@ -21,6 +21,17 @@ export type JobStage =
   | "failed"
   | "cancelled";
 
+export type ThemeMode = "dark" | "light";
+
+export interface StructuredErrorDetail {
+  code: string;
+  title: string;
+  message: string;
+  hint?: string | null;
+  can_retry_with_cookies?: boolean;
+  can_retry_locally?: boolean;
+}
+
 export interface MediaFormatOption {
   format_id: string;
   ext: string;
@@ -98,6 +109,7 @@ export interface CreateJobRequest {
   embed_subtitles: boolean;
   clip_start?: string;
   clip_end?: string;
+  cookies_txt?: string;
   organization: OrganizationConfig;
 }
 
@@ -148,10 +160,12 @@ export interface JobRecord {
   zip_size_bytes: number | null;
   logs: string[];
   error: string | null;
+  error_detail?: StructuredErrorDetail | null;
   created_at: string;
   updated_at: string;
   expires_at: string;
   organization_template: string;
+  fromLocalHistory?: boolean;
 }
 
 export interface HealthResponse {
@@ -170,7 +184,11 @@ export interface HealthResponse {
 export interface APIErrorPayload {
   error?: {
     code?: string;
+    title?: string;
     message?: string;
+    hint?: string | null;
+    can_retry_with_cookies?: boolean;
+    can_retry_locally?: boolean;
     details?: unknown;
   };
   detail?: string;

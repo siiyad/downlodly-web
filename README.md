@@ -11,12 +11,13 @@ downlodly-web/
 ├── frontend/          # Next.js 16 (App Router, TypeScript, Tailwind CSS) -> Vercel
 ├── backend/           # Python 3.12 FastAPI + yt-dlp + FFmpeg + mutagen (Dockerized) -> Hugging Face Spaces / Render
 ├── docker-compose.yml # One-command local full-stack runner (fallback for rate-limited cloud IPs)
+├── DESIGN.md          # Google Stitch design system tokens & component specifications
 ├── SPEC.md            # Architecture & API contract
 └── README.md          # Setup, architecture, and deployment guide
 ```
 
 ### Live Endpoints
-- **Frontend (Vercel Production):** https://frontend-navy-xi-gdl1haaz3q.vercel.app
+- **Frontend (Vercel Production):** https://downlodly.vercel.app
 - **Backend Worker (Render Docker):** https://downlodly-api.onrender.com (Health check: `https://downlodly-api.onrender.com/api/health`)
 - **GitHub Repository:** https://github.com/siiyad/downlodly-web
 
@@ -31,7 +32,7 @@ downlodly-web/
   - Organizes outputs using preset or custom templates (`{uploader}/{album}/{index} - {title}`) with live path preview.
   - Downloads as single files, organized `.zip` bundles, or writes directly to a chosen local directory in Chromium browsers via the File System Access API.
 - **Real-Time SSE Telemetry (`/api/jobs/{id}/events`)**: Streams download progress, speed, byte counts, stage transitions, and execution logs to the browser.
-- **Runtime Worker Switcher**: Switch between the hosted cloud worker and `http://localhost:8000` directly in the UI settings dialog if a cloud IP encounters upstream rate limits.
+- **Runtime Worker & Session Cookies Settings**: Switch between the hosted cloud worker and `http://localhost:8000` or attach optional temporary in-memory `cookies.txt` per request directly in the Studio Settings dialog if a cloud IP encounters upstream rate limits.
 
 ## Local Development
 

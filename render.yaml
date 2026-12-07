@@ -12,7 +12,7 @@ services:
       - key: DOWNLODLY_DATA_DIR
         value: /tmp/downlodly-data
       - key: ALLOWED_ORIGINS
-        value: https://frontend-navy-xi-gdl1haaz3q.vercel.app,http://localhost:3000
+        value: https://downlodly.vercel.app,https://downlodly-siyad4.vercel.app,http://localhost:3000
       - key: DOWNLODLY_CORS_ORIGIN_REGEX
         value: ^https://[a-zA-Z0-9-]+\.vercel\.app$
       - key: DOWNLODLY_MAX_CONCURRENT_JOBS

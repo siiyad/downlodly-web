@@ -412,3 +412,142 @@ def test_real_mux_hls_stream_ffprobe_and_cleanup(tmp_path: Path) -> None:
         del_res = client.delete(f"/api/jobs/{job_id}")
         assert del_res.status_code == 200
         assert not (settings.jobs_dir / job_id).exists()
+
+
+def test_structured_cloud_ip_bot_check_without_stderr_leakage(tmp_path: Path) -> None:
+    import yt_dlp
+
+    settings = Settings(data_dir=tmp_path)
+    app = create_app(settings)
+
+    raw_stderr = (
+        "ERROR: [youtube] dQw4w9WgXcQ: Sign in to confirm you're not a bot. "
+        "This helps protect our community. Learn more. Use --cookies-from-browser or --cookies "
+        "for the authentication. See https://github.com/yt-dlp/yt-dlp/wiki/FAQ#how-do-i-pass-cookies-to-yt-dlp "
+        "for how to manually pass cookies"
+    )
+
+    class BotCheckedYDL:
+        def __init__(self, _opts):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def extract_info(self, _url, download=False):
+            raise yt_dlp.utils.DownloadError(raw_stderr)
+
+    with TestClient(app) as client:
+        with (
+            patch("app.security.socket.getaddrinfo", return_value=[(2, 1, 6, "", ("93.184.216.34", 443))]),
+            patch("app.prober.yt_dlp.YoutubeDL", BotCheckedYDL),
+        ):
+            res = client.post("/api/probe", json={"url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ"})
+            assert res.status_code == 429
+            body = res.json()["error"]
+            assert body["code"] == "CLOUD_IP_BOT_CHECK"
+            assert body["can_retry_with_cookies"] is True
+            assert body["can_retry_locally"] is True
+            assert body["title"]
+            assert body["hint"]
+            assert "--cookies-from-browser" not in res.text
+            assert "manually pass cook" not in res.text
+            assert "yt-dlp/wiki" not in res.text
+
+
+def test_ephemeral_cookies_cleaned_up_and_never_persisted(tmp_path: Path) -> None:
+    import yt_dlp
+
+    settings = Settings(data_dir=tmp_path)
+    app = create_app(settings)
+    observed_cookie_paths: list[Path] = []
+    secret_token = "SESSION_TOKEN_DO_NOT_PERSIST_99123"
+    cookie_payload = f".youtube.com\tTRUE\t/\tTRUE\t2147483647\tSID\t{secret_token}\n"
+
+    class FailingCookieYDL:
+        def __init__(self, opts):
+            self.opts = opts
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def extract_info(self, _url, download=False):
+            cookiefile = self.opts.get("cookiefile")
+            assert cookiefile is not None
+            path_obj = Path(cookiefile)
+            assert path_obj.exists()
+            assert secret_token in path_obj.read_text(encoding="utf-8")
+            observed_cookie_paths.append(path_obj)
+            raise yt_dlp.utils.DownloadError("Video unavailable")
+
+    with TestClient(app) as client:
+        with (
+            patch("app.security.socket.getaddrinfo", return_value=[(2, 1, 6, "", ("93.184.216.34", 443))]),
+            patch("app.prober.yt_dlp.YoutubeDL", FailingCookieYDL),
+        ):
+            res = client.post(
+                "/api/probe",
+                json={
+                    "url": "https://www.youtube.com/watch?v=abcdefghijk",
+                    "cookies_txt": cookie_payload,
+                },
+            )
+            assert res.status_code == 422
+            assert res.json()["error"]["code"] == "UNSUPPORTED_OR_PRIVATE"
+            assert len(observed_cookie_paths) == 1
+            assert not observed_cookie_paths[0].exists()
+
+        # Also verify create_job cleans up temp cookie file and never writes it to meta.json or logs
+        observed_cookie_paths.clear()
+        with (
+            patch("app.security.socket.getaddrinfo", return_value=[(2, 1, 6, "", ("93.184.216.34", 443))]),
+            patch("app.job_manager.yt_dlp.YoutubeDL", FailingCookieYDL),
+        ):
+            job_res = client.post(
+                "/api/jobs",
+                json={
+                    "url": "https://www.youtube.com/watch?v=abcdefghijk",
+                    "mode": "video",
+                    "container": "mp4",
+                    "cookies_txt": cookie_payload,
+                },
+            )
+            assert job_res.status_code == 202
+            job_id = job_res.json()["job_id"]
+            for _ in range(30):
+                st = client.get(f"/api/jobs/{job_id}").json()
+                if st["status"] in ("completed", "failed"):
+                    break
+                time.sleep(0.1)
+            assert st["status"] == "failed"
+            assert st["error_detail"]["code"] == "UNSUPPORTED_OR_PRIVATE"
+            assert len(observed_cookie_paths) == 1
+            assert not observed_cookie_paths[0].exists()
+            meta_text = (settings.jobs_dir / job_id / "meta.json").read_text(encoding="utf-8")
+            assert secret_token not in meta_text
+            assert all(secret_token not in line for line in st["logs"])
+
+
+def test_deduplicate_formats_keeps_audio_and_video_balanced() -> None:
+    from app.prober import _deduplicate_formats
+
+    raw = [
+        {"format_id": f"hls_{i}", "ext": "mp4", "height": 1080 - i * 10, "vcodec": "avc1", "acodec": "none", "protocol": "m3u8_native"}
+        for i in range(18)
+    ] + [
+        {"format_id": f"vid_{i}", "ext": "mp4", "height": 1080 - i * 10, "vcodec": "avc1", "acodec": "none", "protocol": "https"}
+        for i in range(18)
+    ] + [
+        {"format_id": "251", "ext": "webm", "vcodec": "none", "acodec": "opus", "abr": 160, "protocol": "https"},
+        {"format_id": "140", "ext": "m4a", "vcodec": "none", "acodec": "mp4a", "abr": 128, "protocol": "https"},
+    ]
+    deduped = _deduplicate_formats(raw)
+    audio_opts = [f for f in deduped if f.kind == "audio_only"]
+    assert len(audio_opts) == 2
+    assert {f.format_id for f in audio_opts} == {"251", "140"}

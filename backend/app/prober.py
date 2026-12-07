@@ -3,30 +3,57 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import urlparse
 
 import yt_dlp
 
 from app.config import Settings
+from app.errors import ClassifiedMediaError, classify_media_error
 from app.models import (
     MediaFormatOption,
     PlaylistEntryItem,
     ProbeResponse,
     SuggestedMetadata,
 )
-from app.security import validate_external_url
+from app.security import temporary_cookies_file, validate_external_url
 
 
 class ProbeError(Exception):
     """Base error raised during media stream probing."""
 
-    def __init__(self, code: str, message: str, status_code: int = 422) -> None:
+    def __init__(
+        self,
+        code: str,
+        message: str,
+        status_code: int = 422,
+        *,
+        title: str = "Could not inspect media",
+        hint: str | None = None,
+        can_retry_with_cookies: bool = False,
+        can_retry_locally: bool = False,
+    ) -> None:
         super().__init__(message)
         self.code = code
+        self.title = title
         self.message = message
+        self.hint = hint
         self.status_code = status_code
+        self.can_retry_with_cookies = can_retry_with_cookies
+        self.can_retry_locally = can_retry_locally
+
+    @classmethod
+    def from_classified(cls, classified: ClassifiedMediaError) -> ProbeError:
+        return cls(
+            code=classified.code,
+            message=classified.message,
+            status_code=classified.status_code,
+            title=classified.title,
+            hint=classified.hint,
+            can_retry_with_cookies=classified.can_retry_with_cookies,
+            can_retry_locally=classified.can_retry_locally,
+        )
 
 
 def _is_drm_protected(info: dict[str, Any]) -> bool:
@@ -58,7 +85,7 @@ def _extract_year(info: dict[str, Any]) -> str:
     upload_date = str(info.get("upload_date") or "")
     if len(upload_date) >= 4 and upload_date[:4].isdigit():
         return upload_date[:4]
-    return str(datetime.utcnow().year)
+    return str(datetime.now(timezone.utc).year)
 
 
 def _classify_format(fmt: dict[str, Any]) -> str:
@@ -93,7 +120,7 @@ def _build_format_label(fmt: dict[str, Any], kind: str) -> str:
             parts.append("Video")
         parts.append(ext)
         if kind == "video_only":
-            parts.append("video only (auto-mux audio)")
+            parts.append("auto-mux audio")
         elif kind == "hls":
             parts.append("HLS")
     else:
@@ -102,11 +129,11 @@ def _build_format_label(fmt: dict[str, Any], kind: str) -> str:
         parts.append(ext)
         if abr:
             parts.append(f"{int(round(float(abr)))} kbps")
-    return " · ".join(parts) if parts else ext
+    return " / ".join(parts) if parts else ext
 
 
 def _deduplicate_formats(raw_formats: list[dict[str, Any]]) -> list[MediaFormatOption]:
-    """Filter out storyboards/broken formats and keep clean, ordered choices."""
+    """Filter out storyboards/broken formats and keep balanced video + audio choices."""
     seen: dict[tuple[str, str, int | None, str], MediaFormatOption] = {}
     for fmt in raw_formats:
         fmt_id = str(fmt.get("format_id") or "").strip()
@@ -146,19 +173,31 @@ def _deduplicate_formats(raw_formats: list[dict[str, Any]]) -> list[MediaFormatO
         dedupe_key = (kind, ext, height, fmt_id)
         seen[dedupe_key] = option
 
-    options = list(seen.values())
-    kind_order = {"video_audio": 0, "hls": 1, "video_only": 2, "audio_only": 3}
-    options.sort(
-        key=lambda o: (
-            kind_order.get(o.kind, 9),
-            -(o.height or 0),
-            -(o.tbr_kbps or 0.0),
-        )
-    )
-    return options[:32]
+    buckets: dict[str, list[MediaFormatOption]] = {
+        "video_audio": [],
+        "hls": [],
+        "video_only": [],
+        "audio_only": [],
+    }
+    for opt in seen.values():
+        buckets.setdefault(opt.kind, []).append(opt)
+
+    limits = {"video_audio": 10, "hls": 10, "video_only": 10, "audio_only": 8}
+    ordered: list[MediaFormatOption] = []
+    for kind in ("video_audio", "hls", "video_only", "audio_only"):
+        group = buckets.get(kind, [])
+        group.sort(key=lambda o: (-(o.height or 0), -(o.tbr_kbps or 0.0)))
+        ordered.extend(group[: limits[kind]])
+
+    return ordered
 
 
-def _sync_probe(url: str, include_playlist: bool, settings: Settings) -> ProbeResponse:
+def _sync_probe(
+    url: str,
+    include_playlist: bool,
+    settings: Settings,
+    cookies_txt: str | None = None,
+) -> ProbeResponse:
     ydl_opts: dict[str, Any] = {
         "quiet": True,
         "no_warnings": True,
@@ -171,38 +210,38 @@ def _sync_probe(url: str, include_playlist: bool, settings: Settings) -> ProbeRe
     }
 
     try:
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            info = ydl.extract_info(url, download=False)
+        with temporary_cookies_file(cookies_txt) as cookie_path:
+            if cookie_path is not None:
+                ydl_opts["cookiefile"] = str(cookie_path)
+            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                info = ydl.extract_info(url, download=False)
     except yt_dlp.utils.DownloadError as exc:
-        msg = str(exc)
-        lowered = msg.lower()
-        if "drm" in lowered or "widevine" in lowered or "encrypted" in lowered:
-            raise ProbeError(
-                "DRM_PROTECTED",
-                "This stream uses DRM or encrypted licensing and cannot be processed by Downlodly.",
-                status_code=422,
-            ) from exc
+        classified = classify_media_error(exc, context="inspect")
+        raise ProbeError.from_classified(classified) from exc
+    except ValueError as exc:
         raise ProbeError(
-            "PROBE_FAILED",
-            f"Could not inspect media stream: {msg.splitlines()[0][:240]}",
-            status_code=422,
+            "INVALID_COOKIES",
+            str(exc),
+            status_code=400,
+            title="Invalid session cookies file",
+            hint="Provide a standard Netscape cookies.txt under 512 KB.",
         ) from exc
     except Exception as exc:
-        raise ProbeError(
-            "PROBE_ERROR",
-            f"Unexpected probe failure: {str(exc)[:200]}",
-            status_code=500,
-        ) from exc
+        classified = classify_media_error(exc, context="inspect")
+        raise ProbeError.from_classified(classified) from exc
 
     if not isinstance(info, dict):
-        raise ProbeError("PROBE_EMPTY", "No media metadata returned for this URL.", status_code=422)
+        raise ProbeError(
+            "UNSUPPORTED_OR_PRIVATE",
+            "No playable stream metadata was returned for this URL.",
+            status_code=422,
+            title="No stream metadata returned",
+            hint="Confirm the link opens publicly in a browser, or test with a direct .mp4 / .m3u8 URL.",
+        )
 
     if _is_drm_protected(info):
-        raise ProbeError(
-            "DRM_PROTECTED",
-            "DRM-protected media streams are not supported. Only open, non-DRM streams are permitted.",
-            status_code=422,
-        )
+        classified_drm = classify_media_error("drm protected stream", context="inspect")
+        raise ProbeError.from_classified(classified_drm)
 
     is_playlist = info.get("_type") in ("playlist", "multi_video") or bool(info.get("entries"))
     parsed_path = urlparse(url).path.lower()
@@ -267,10 +306,15 @@ def _sync_probe(url: str, include_playlist: bool, settings: Settings) -> ProbeRe
     )
 
 
-async def probe_media_url(url: str, include_playlist: bool, settings: Settings) -> ProbeResponse:
+async def probe_media_url(
+    url: str,
+    include_playlist: bool,
+    settings: Settings,
+    cookies_txt: str | None = None,
+) -> ProbeResponse:
     """Validate URL for SSRF safety and probe media metadata asynchronously."""
     safe_url = validate_external_url(url)
     return await asyncio.wait_for(
-        asyncio.to_thread(_sync_probe, safe_url, include_playlist, settings),
+        asyncio.to_thread(_sync_probe, safe_url, include_playlist, settings, cookies_txt),
         timeout=settings.probe_timeout_seconds,
     )

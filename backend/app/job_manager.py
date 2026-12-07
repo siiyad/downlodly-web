@@ -20,9 +20,11 @@ import httpx
 import yt_dlp
 
 from app.config import Settings
+from app.errors import ClassifiedMediaError, classify_media_error
 from app.models import (
     ContainerFormat,
     CreateJobRequest,
+    ErrorBody,
     JobItemProgress,
     JobMode,
     JobRecord,
@@ -33,6 +35,7 @@ from app.security import (
     UnsafeURLError,
     build_organized_relpath,
     safe_resolve_under,
+    temporary_cookies_file,
     validate_external_url,
 )
 from app.tagger import embed_media_metadata, format_ffmpeg_time, parse_timestamp_seconds
@@ -40,6 +43,14 @@ from app.tagger import embed_media_metadata, format_ffmpeg_time, parse_timestamp
 
 class JobCancelledError(Exception):
     """Raised when a user cancels an active job."""
+
+
+class ClassifiedJobError(RuntimeError):
+    """Job failure carrying structured, user-safe error metadata."""
+
+    def __init__(self, classified: ClassifiedMediaError) -> None:
+        super().__init__(classified.message)
+        self.classified = classified
 
 
 class _CancellationHookError(yt_dlp.utils.DownloadError):
@@ -397,7 +408,19 @@ class JobManager:
         self._cancel_events[job_id] = threading.Event()
         self._save_job(job)
 
-        asyncio.create_task(self._run_job_task(job_id, req, clip_start, clip_end))
+        # Keep cookies strictly in memory/ephemeral 0600 temp file; never persist to meta.json
+        ephemeral_cookies = req.cookies_txt
+        req_without_cookies = req.model_copy(update={"cookies_txt": None})
+
+        asyncio.create_task(
+            self._run_job_task(
+                job_id,
+                req_without_cookies,
+                clip_start,
+                clip_end,
+                cookies_txt=ephemeral_cookies,
+            )
+        )
         return job
 
     def cancel_job(self, job_id: str) -> JobRecord | None:
@@ -470,6 +493,7 @@ class JobManager:
         req: CreateJobRequest,
         clip_start: float | None,
         clip_end: float | None,
+        cookies_txt: str | None = None,
     ) -> None:
         async with self._semaphore:
             job = self.jobs.get(job_id)
@@ -485,6 +509,7 @@ class JobManager:
                         clip_start,
                         clip_end,
                         cancel_event,
+                        cookies_txt,
                     ),
                     timeout=self.settings.job_timeout_seconds,
                 )
@@ -492,12 +517,36 @@ class JobManager:
                 cancel_event.set()
                 job.status = JobStage.FAILED
                 job.error = "Job exceeded maximum runtime limit."
+                job.error_detail = ErrorBody(
+                    code="UPSTREAM_TIMEOUT",
+                    title="Transfer timed out",
+                    message=job.error,
+                    hint="Try clipping a shorter time range or switching to a local worker in Settings.",
+                    can_retry_locally=True,
+                )
                 self._append_log(job, job.error)
                 self._save_job(job)
                 self._emit_event(job)
             except JobCancelledError:
                 job.status = JobStage.CANCELLED
                 self._append_log(job, "Job cancelled.")
+                self._save_job(job)
+                self._emit_event(job)
+            except ClassifiedJobError as exc:
+                if cancel_event.is_set():
+                    job.status = JobStage.CANCELLED
+                else:
+                    job.status = JobStage.FAILED
+                    job.error = exc.classified.message
+                    job.error_detail = ErrorBody(
+                        code=exc.classified.code,
+                        title=exc.classified.title,
+                        message=exc.classified.message,
+                        hint=exc.classified.hint,
+                        can_retry_with_cookies=exc.classified.can_retry_with_cookies,
+                        can_retry_locally=exc.classified.can_retry_locally,
+                    )
+                    self._append_log(job, f"Failed ({exc.classified.code}): {exc.classified.title}")
                 self._save_job(job)
                 self._emit_event(job)
             except Exception as exc:
@@ -517,6 +566,7 @@ class JobManager:
         clip_start: float | None,
         clip_end: float | None,
         cancel_event: threading.Event,
+        cookies_txt: str | None = None,
     ) -> None:
         job_dir = self._job_dir(job.job_id)
         staging_dir = job_dir / "staging"
@@ -589,21 +639,22 @@ class JobManager:
             }
 
             try:
-                with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                    info = ydl.extract_info(item.url, download=True)
+                with temporary_cookies_file(cookies_txt) as cookie_path:
+                    if cookie_path is not None:
+                        ydl_opts["cookiefile"] = str(cookie_path)
+                    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                        info = ydl.extract_info(item.url, download=True)
             except _CancellationHookError as exc:
                 raise JobCancelledError() from exc
             except yt_dlp.utils.DownloadError as exc:
-                msg = str(exc)
-                if "drm" in msg.lower():
-                    raise RuntimeError("Stream is DRM-protected and cannot be downloaded.") from exc
-                raise RuntimeError(f"Stream download failed: {msg.splitlines()[0][:240]}") from exc
+                classified = classify_media_error(exc, context="download")
+                raise ClassifiedJobError(classified) from exc
 
             if cancel_event.is_set():
                 raise JobCancelledError()
 
             if info.get("has_drm") or info.get("drm"):
-                raise RuntimeError("Stream is DRM-protected and cannot be downloaded.")
+                raise ClassifiedJobError(classify_media_error("drm protected", context="download"))
 
             downloaded_candidates = [
                 p for p in item_stage_dir.iterdir()

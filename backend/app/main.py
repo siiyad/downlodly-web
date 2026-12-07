@@ -37,10 +37,30 @@ def _get_ffmpeg_version() -> str:
         return "unavailable"
 
 
-def _error_response(status_code: int, code: str, message: str, details: Any = None) -> JSONResponse:
+def _error_response(
+    status_code: int,
+    code: str,
+    message: str,
+    *,
+    title: str = "Request error",
+    hint: str | None = None,
+    can_retry_with_cookies: bool = False,
+    can_retry_locally: bool = False,
+    details: Any = None,
+) -> JSONResponse:
     return JSONResponse(
         status_code=status_code,
-        content={"error": {"code": code, "message": message, "details": details}},
+        content={
+            "error": {
+                "code": code,
+                "title": title,
+                "message": message,
+                "hint": hint,
+                "can_retry_with_cookies": can_retry_with_cookies,
+                "can_retry_locally": can_retry_locally,
+                "details": details,
+            }
+        },
     )
 
 
@@ -84,19 +104,43 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.exception_handler(UnsafeURLError)
     async def _unsafe_url_handler(_request: Request, exc: UnsafeURLError) -> JSONResponse:
-        return _error_response(400, "UNSAFE_URL", str(exc))
+        return _error_response(
+            400,
+            "UNSAFE_URL",
+            str(exc),
+            title="Blocked unsafe or private URL",
+            hint="Only public http:// and https:// addresses are allowed for security (SSRF protection).",
+        )
 
     @app.exception_handler(UnsafePathError)
     async def _unsafe_path_handler(_request: Request, exc: UnsafePathError) -> JSONResponse:
-        return _error_response(400, "UNSAFE_PATH", str(exc))
+        return _error_response(
+            400,
+            "UNSAFE_PATH",
+            str(exc),
+            title="Invalid file path",
+        )
 
     @app.exception_handler(ProbeError)
     async def _probe_error_handler(_request: Request, exc: ProbeError) -> JSONResponse:
-        return _error_response(exc.status_code, exc.code, exc.message)
+        return _error_response(
+            exc.status_code,
+            exc.code,
+            exc.message,
+            title=exc.title,
+            hint=exc.hint,
+            can_retry_with_cookies=exc.can_retry_with_cookies,
+            can_retry_locally=exc.can_retry_locally,
+        )
 
     @app.exception_handler(HTTPException)
     async def _http_exc_handler(_request: Request, exc: HTTPException) -> JSONResponse:
-        return _error_response(exc.status_code, "HTTP_ERROR", str(exc.detail))
+        return _error_response(
+            exc.status_code,
+            "HTTP_ERROR",
+            str(exc.detail),
+            title="Request rejected" if exc.status_code < 500 else "Server error",
+        )
 
     @app.get("/", include_in_schema=False)
     async def root() -> dict[str, str]:
@@ -122,7 +166,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/api/probe", response_model=ProbeResponse)
     async def probe_stream(payload: ProbeRequest) -> ProbeResponse:
-        return await probe_media_url(payload.url, payload.include_playlist, cfg)
+        return await probe_media_url(
+            payload.url,
+            payload.include_playlist,
+            cfg,
+            cookies_txt=payload.cookies_txt,
+        )
 
     @app.post("/api/jobs", response_model=CreateJobResponse, status_code=202)
     async def create_job(payload: CreateJobRequest) -> CreateJobResponse:

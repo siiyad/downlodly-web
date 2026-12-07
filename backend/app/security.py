@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 import ipaddress
+import os
 import re
 import socket
+import tempfile
 from pathlib import Path, PurePosixPath
+from typing import Iterator
 from urllib.parse import urlparse
 
 
@@ -176,3 +180,49 @@ def safe_resolve_under(base_dir: Path, rel_path: str) -> Path:
     if candidate == root or not candidate.is_relative_to(root):
         raise UnsafePathError("Path escapes job directory.")
     return candidate
+
+
+@contextmanager
+def temporary_cookies_file(cookies_txt: str | None) -> Iterator[Path | None]:
+    """Write Netscape cookies.txt to an ephemeral 0600 temp file and delete it in finally.
+
+    Returns None when cookies_txt is empty/blank. Never logs or persists contents.
+    """
+    cleaned = (cookies_txt or "").strip()
+    if not cleaned:
+        yield None
+        return
+
+    if len(cleaned) > 524_288:
+        raise ValueError("cookies.txt exceeds the 512 KB single-request limit.")
+
+    # Normalize CRLF -> LF so Netscape cookie parser accepts Windows uploads cleanly
+    normalized = cleaned.replace("\r\n", "\n").replace("\r", "\n") + "\n"
+    if not normalized.startswith("# Netscape HTTP Cookie File") and not normalized.startswith("# HTTP Cookie File"):
+        # Prepend standard header when user pastes raw tab-separated Netscape cookie lines
+        first_line = normalized.splitlines()[0] if normalized.splitlines() else ""
+        if "\t" in first_line:
+            normalized = "# Netscape HTTP Cookie File\n" + normalized
+
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            prefix="dl_ck_",
+            suffix=".txt",
+            delete=False,
+        ) as fh:
+            tmp_path = Path(fh.name)
+            try:
+                os.chmod(tmp_path, 0o600)
+            except OSError:
+                pass
+            fh.write(normalized)
+        yield tmp_path
+    finally:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass

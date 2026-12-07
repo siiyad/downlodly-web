@@ -10,7 +10,11 @@ from pydantic import BaseModel, Field
 
 class ErrorBody(BaseModel):
     code: str
+    title: str = "Request error"
     message: str
+    hint: str | None = None
+    can_retry_with_cookies: bool = False
+    can_retry_locally: bool = False
     details: Any | None = None
 
 
@@ -21,6 +25,7 @@ class APIErrorResponse(BaseModel):
 class ProbeRequest(BaseModel):
     url: str = Field(..., min_length=4, max_length=2048)
     include_playlist: bool = True
+    cookies_txt: str | None = Field(default=None, max_length=524288)
 
 
 class MediaFormatOption(BaseModel):
@@ -117,6 +122,7 @@ class CreateJobRequest(BaseModel):
     embed_subtitles: bool = False
     clip_start: str | None = Field(default=None, max_length=20)
     clip_end: str | None = Field(default=None, max_length=20)
+    cookies_txt: str | None = Field(default=None, max_length=524288)
     organization: OrganizationConfig = Field(default_factory=OrganizationConfig)
 
 
@@ -171,6 +177,7 @@ class JobRecord(BaseModel):
     zip_size_bytes: int | None = None
     logs: list[str] = Field(default_factory=list)
     error: str | None = None
+    error_detail: ErrorBody | None = None
     created_at: datetime
     updated_at: datetime
     expires_at: datetime

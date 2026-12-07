@@ -5,6 +5,7 @@ import type {
   HealthResponse,
   JobRecord,
   ProbeResponse,
+  StructuredErrorDetail,
 } from "./types";
 
 const STORAGE_KEY = "downlodly.apiBaseUrl";
@@ -48,51 +49,94 @@ export function saveApiBaseUrl(url: string): string {
 
 export class ApiClientError extends Error {
   code: string;
+  title: string;
+  hint: string | null;
   status: number;
+  canRetryWithCookies: boolean;
+  canRetryLocally: boolean;
 
-  constructor(message: string, code = "REQUEST_FAILED", status = 500) {
-    super(message);
+  constructor(detail: StructuredErrorDetail, status = 500) {
+    super(detail.message);
     this.name = "ApiClientError";
-    this.code = code;
+    this.code = detail.code;
+    this.title = detail.title;
+    this.hint = detail.hint ?? null;
     this.status = status;
+    this.canRetryWithCookies = Boolean(detail.can_retry_with_cookies);
+    this.canRetryLocally = Boolean(detail.can_retry_locally);
+  }
+
+  toStructured(): StructuredErrorDetail {
+    return {
+      code: this.code,
+      title: this.title,
+      message: this.message,
+      hint: this.hint,
+      can_retry_with_cookies: this.canRetryWithCookies,
+      can_retry_locally: this.canRetryLocally,
+    };
   }
 }
 
 async function parseError(res: Response): Promise<ApiClientError> {
-  let code = `HTTP_${res.status}`;
-  let message = `Request failed with status ${res.status}.`;
+  let detail: StructuredErrorDetail = {
+    code: `HTTP_${res.status}`,
+    title: res.status === 429 ? "Rate limited by upstream host" : "Request could not be completed",
+    message: `The media engine returned status ${res.status}.`,
+    hint: "Verify the URL and engine status, then try again.",
+    can_retry_with_cookies: false,
+    can_retry_locally: res.status >= 500 || res.status === 429,
+  };
   try {
     const data = (await res.json()) as APIErrorPayload;
     if (data?.error?.message) {
-      message = data.error.message;
-      code = data.error.code || code;
+      detail = {
+        code: data.error.code || detail.code,
+        title: data.error.title || detail.title,
+        message: data.error.message,
+        hint: data.error.hint ?? null,
+        can_retry_with_cookies: Boolean(data.error.can_retry_with_cookies),
+        can_retry_locally: Boolean(data.error.can_retry_locally),
+      };
     } else if (typeof data?.detail === "string") {
-      message = data.detail;
+      detail.message = data.detail;
     }
   } catch {
     // Non-JSON response fallback
   }
-  return new ApiClientError(message, code, res.status);
+  return new ApiClientError(detail, res.status);
 }
 
 export async function fetchHealth(baseUrl: string): Promise<HealthResponse> {
-  const res = await fetch(`${baseUrl}/api/health`, {
-    method: "GET",
-    cache: "no-store",
-  });
-  if (!res.ok) throw await parseError(res);
-  return (await res.json()) as HealthResponse;
+  const controller = new AbortController();
+  const timeout = window.setTimeout(() => controller.abort(), 12000);
+  try {
+    const res = await fetch(`${baseUrl}/api/health`, {
+      method: "GET",
+      cache: "no-store",
+      signal: controller.signal,
+    });
+    if (!res.ok) throw await parseError(res);
+    return (await res.json()) as HealthResponse;
+  } finally {
+    window.clearTimeout(timeout);
+  }
 }
 
 export async function probeMediaUrl(
   baseUrl: string,
   url: string,
   includePlaylist = true,
+  cookiesTxt?: string,
 ): Promise<ProbeResponse> {
   const res = await fetch(`${baseUrl}/api/probe`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ url, include_playlist: includePlaylist }),
+    body: JSON.stringify({
+      url,
+      include_playlist: includePlaylist,
+      cookies_txt: cookiesTxt?.trim() ? cookiesTxt : undefined,
+    }),
   });
   if (!res.ok) throw await parseError(res);
   return (await res.json()) as ProbeResponse;
