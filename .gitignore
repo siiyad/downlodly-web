@@ -1,0 +1,27 @@
+# Dependencies & builds
+node_modules/
+.next/
+out/
+dist/
+
+# Python environments & caches
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+backend/data/
+
+# Local environment secrets
+.env
+.env.local
+.env.*.local
+frontend/.env*
+!frontend/.env.example
+backend/.env*
+!backend/.env.example
+
+# OS / editor artifacts
+.DS_Store
+Thumbs.db
+*.log
+.hallmark/

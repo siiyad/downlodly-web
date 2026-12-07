@@ -1,0 +1,341 @@
+/* Hallmark · shape: app screen · genre: modern-minimal · theme: Rim (deal 2/3, seed downlodly-web-application-downloading-6964·3dbb316a·2026-12-07·r0)
+ * nav: top-bar-instrument · signature: live-sse-transfer-ledger · states: loading, empty, error, full
+ * axes: dark/grotesk-sans/warm · posture: committed · contrast: pass · v2.0.0 */
+/* Hallmark · pre-emit critique: P5 H5 E5 S5 R4 V5 · weakest: R, inspector panel held redundant format metadata; unified into one ruled spec row */
+@import url("./tokens.css");
+@import url("./base.css");
+@import url("https://api.fontshare.com/v2/css?f[]=switzer@400,500&display=swap");
+@import "tailwindcss";
+
+:root {
+  --font-outlier: var(--font-geist-mono), "Geist Mono", ui-monospace, monospace;
+}
+
+.rim-shell {
+  min-height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  background: var(--color-paper);
+  color: var(--color-ink);
+}
+
+.rim-header {
+  position: sticky;
+  top: 0;
+  z-index: var(--z-sticky-nav);
+  background: var(--color-paper);
+  border-bottom: var(--rule-hair) solid var(--color-rule);
+}
+
+.rim-header-inner {
+  min-height: 56px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-md);
+}
+
+.rim-wordmark {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xs);
+  font-family: var(--font-display);
+  font-weight: var(--display-weight);
+  font-size: var(--text-lg);
+  letter-spacing: var(--tracking-display);
+  color: var(--color-ink);
+  text-decoration: none;
+}
+
+.rim-main {
+  flex: 1;
+  padding-block: var(--space-lg) var(--space-2xl);
+}
+
+.rim-grid-main {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-lg);
+}
+
+@media (min-width: 64rem) {
+  .rim-grid-main {
+    grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+    align-items: start;
+  }
+}
+
+/* Surfaces & Ticks */
+.rim-well {
+  background: var(--color-paper-2);
+  border: var(--rule-hair) solid var(--color-rule);
+  padding: var(--space-lg);
+}
+
+.rim-well-sunken {
+  background: var(--color-paper-3);
+  border: var(--rule-hair) solid var(--color-rule-2);
+  padding: var(--space-md);
+}
+
+.rim-rule-top {
+  border-top: var(--rule-hair) solid var(--color-rule);
+  padding-top: var(--space-md);
+}
+
+.rim-ticks {
+  position: relative;
+}
+
+.rim-ticks::before,
+.rim-ticks::after {
+  content: "";
+  position: absolute;
+  width: 12px;
+  height: 12px;
+  border: 0 solid var(--color-muted);
+  pointer-events: none;
+  z-index: var(--z-raised);
+}
+
+.rim-ticks::before {
+  top: calc(-1 * var(--space-2xs));
+  left: calc(-1 * var(--space-2xs));
+  border-width: 1px 0 0 1px;
+}
+
+.rim-ticks::after {
+  right: calc(-1 * var(--space-2xs));
+  bottom: calc(-1 * var(--space-2xs));
+  border-width: 0 1px 1px 0;
+}
+
+/* Typography helpers */
+.rim-label {
+  display: block;
+  font-family: var(--font-body);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  color: var(--color-muted);
+  margin-bottom: var(--space-2xs);
+}
+
+.rim-measure {
+  font-family: var(--font-outlier);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Inputs & Controls — constant border width, inset instant focus ring, shared 40px app height */
+.rim-input,
+.rim-select {
+  width: 100%;
+  min-height: 40px;
+  padding: var(--space-xs) var(--space-sm);
+  background: var(--color-paper);
+  color: var(--color-ink);
+  border: var(--rule-hair) solid var(--color-muted);
+  border-radius: 0;
+  outline: 2px solid transparent;
+  outline-offset: -3px;
+  font-size: var(--text-sm);
+  transition: background-color var(--dur-micro) var(--ease-out), border-color var(--dur-micro) var(--ease-out);
+}
+
+.rim-input::placeholder {
+  color: var(--color-muted-2);
+}
+
+.rim-input:hover:not(:disabled),
+.rim-select:hover:not(:disabled) {
+  background: var(--color-paper-2);
+}
+
+.rim-input:focus-visible,
+.rim-select:focus-visible {
+  outline-color: var(--color-focus);
+  border-color: var(--color-ink-2);
+}
+
+.rim-input[aria-invalid="true"] {
+  border-color: var(--color-error);
+}
+
+.rim-input:disabled,
+.rim-select:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.rim-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-xs);
+  min-height: 40px;
+  padding: 0 var(--space-md);
+  border: var(--rule-hair) solid var(--color-rule);
+  border-radius: 0;
+  background: var(--color-paper-2);
+  color: var(--color-ink);
+  font-family: var(--font-display);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  text-decoration: none;
+  transition: background-color var(--dur-micro) var(--ease-out), border-color var(--dur-micro) var(--ease-out), transform var(--dur-micro) var(--ease-out);
+}
+
+.rim-btn:hover:not(:disabled) {
+  background: var(--color-paper-3);
+  border-color: var(--color-muted);
+}
+
+.rim-btn:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.rim-btn:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
+}
+
+.rim-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.rim-btn-primary {
+  background: var(--color-accent);
+  border-color: var(--color-accent);
+  color: var(--color-accent-ink);
+}
+
+.rim-btn-primary:hover:not(:disabled) {
+  background: var(--color-focus);
+  border-color: var(--color-focus);
+}
+
+.rim-btn-sm {
+  min-height: 34px;
+  padding: 0 var(--space-sm);
+  font-size: var(--text-xs);
+  position: relative;
+}
+
+/* Expand hit target to 44px on coarse/touch */
+.rim-btn-sm::before {
+  content: "";
+  position: absolute;
+  inset: -5px 0;
+}
+
+.rim-tab {
+  min-height: 36px;
+  padding: 0 var(--space-sm);
+  border: var(--rule-hair) solid var(--color-rule);
+  background: var(--color-paper);
+  color: var(--color-muted);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color var(--dur-micro) var(--ease-out), color var(--dur-micro) var(--ease-out), border-color var(--dur-micro) var(--ease-out);
+}
+
+.rim-tab:hover {
+  color: var(--color-ink);
+  background: var(--color-paper-2);
+}
+
+.rim-tab[aria-pressed="true"] {
+  background: var(--color-paper-3);
+  color: var(--color-ink);
+  border-color: var(--color-accent);
+}
+
+.rim-tab:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
+}
+
+/* GPU-composited progress bar using scaleX only (no width animation) */
+.rim-progress-track {
+  position: relative;
+  width: 100%;
+  height: 6px;
+  background: var(--color-paper-3);
+  border: var(--rule-hair) solid var(--color-rule);
+  overflow: hidden;
+}
+
+.rim-progress-fill {
+  width: 100%;
+  height: 100%;
+  background: var(--color-accent);
+  transform-origin: left center;
+  transition: transform var(--dur-short) var(--ease-out);
+}
+
+.rim-progress-fill--secondary {
+  background: var(--color-accent-2);
+}
+
+.rim-progress-fill--done {
+  background: var(--color-success);
+}
+
+.rim-progress-fill--error {
+  background: var(--color-error);
+}
+
+/* Native Dialog */
+.rim-dialog {
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  width: min(92vw, 34rem);
+  max-height: min(85dvh, 42rem);
+  padding: var(--space-lg);
+  background: var(--color-paper-2);
+  color: var(--color-ink);
+  border: var(--rule-hair) solid var(--color-rule);
+  overflow-y: auto;
+}
+
+.rim-dialog::backdrop {
+  background: color-mix(in oklab, var(--color-paper-3) 82%, transparent);
+}
+
+/* Table rules */
+.rim-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.rim-table th {
+  text-align: left;
+  font-size: var(--text-sm);
+  font-weight: 500;
+  color: var(--color-muted);
+  padding: var(--space-xs) var(--space-sm) var(--space-xs) 0;
+  border-bottom: var(--rule-hair) solid var(--color-rule);
+  white-space: nowrap;
+}
+
+.rim-table td {
+  padding: var(--space-sm) var(--space-sm) var(--space-sm) 0;
+  border-bottom: var(--rule-hair) solid var(--color-rule-2);
+  vertical-align: middle;
+}
+
+/* Skeleton pulse restricted to opacity only */
+@keyframes rim-pulse {
+  0%, 100% { opacity: 0.45; }
+  50% { opacity: 0.85; }
+}
+
+.rim-skeleton {
+  background: var(--color-paper-3);
+  border: var(--rule-hair) solid var(--color-rule-2);
+  animation: rim-pulse 1.4s var(--ease-in-out) infinite;
+}

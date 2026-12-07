@@ -1,0 +1,178 @@
+"""SSRF URL validation, filename sanitization, and path containment helpers."""
+
+from __future__ import annotations
+
+import ipaddress
+import re
+import socket
+from pathlib import Path, PurePosixPath
+from urllib.parse import urlparse
+
+
+class UnsafeURLError(ValueError):
+    """Raised when a URL fails scheme, hostname, or SSRF IP validation."""
+
+
+class UnsafePathError(ValueError):
+    """Raised when a resolved path escapes its allowed root directory."""
+
+
+_WINDOWS_RESERVED = {
+    "CON",
+    "PRN",
+    "AUX",
+    "NUL",
+    *(f"COM{i}" for i in range(1, 10)),
+    *(f"LPT{i}" for i in range(1, 10)),
+}
+
+_BLOCKED_HOST_SUFFIXES = (
+    ".local",
+    ".internal",
+    ".localhost",
+    ".home.arpa",
+    ".lan",
+)
+
+_PRESET_TEMPLATES: dict[str, str] = {
+    "flat": "{title}",
+    "by_creator": "{uploader}/{title}",
+    "by_collection": "{uploader}/{album}/{index} - {title}",
+    "music_album": "{artist}/{album}/{track} - {title}",
+    "podcast_episodes": "{uploader}/Episodes/{year} - {title}",
+}
+
+
+def _is_disallowed_ip(ip_str: str) -> bool:
+    ip = ipaddress.ip_address(ip_str)
+    return (
+        ip.is_private
+        or ip.is_loopback
+        or ip.is_link_local
+        or ip.is_multicast
+        or ip.is_reserved
+        or ip.is_unspecified
+    )
+
+
+def validate_external_url(url: str) -> str:
+    """Validate that *url* uses http/https and resolves only to public IP addresses."""
+    cleaned = url.strip()
+    if not cleaned or len(cleaned) > 2048:
+        raise UnsafeURLError("URL must be between 1 and 2048 characters.")
+
+    parsed = urlparse(cleaned)
+    if parsed.scheme.lower() not in ("http", "https"):
+        raise UnsafeURLError("Only http:// and https:// URLs are supported.")
+
+    if parsed.username or parsed.password:
+        raise UnsafeURLError("URLs with embedded credentials are not allowed.")
+
+    hostname = (parsed.hostname or "").strip().lower()
+    if not hostname:
+        raise UnsafeURLError("URL is missing a valid hostname.")
+
+    if hostname == "localhost" or any(hostname.endswith(s) for s in _BLOCKED_HOST_SUFFIXES):
+        raise UnsafeURLError("Local or internal hostnames are blocked.")
+
+    # Direct IP literal check first
+    try:
+        ip_literal = ipaddress.ip_address(hostname)
+    except ValueError:
+        ip_literal = None
+
+    if ip_literal is not None:
+        if _is_disallowed_ip(str(ip_literal)):
+            raise UnsafeURLError("Private, loopback, or link-local IP addresses are blocked.")
+        return cleaned
+
+    port = parsed.port or (443 if parsed.scheme.lower() == "https" else 80)
+    try:
+        addr_info = socket.getaddrinfo(hostname, port, type=socket.SOCK_STREAM)
+    except socket.gaierror as exc:
+        raise UnsafeURLError(f"Could not resolve hostname '{hostname}'.") from exc
+
+    if not addr_info:
+        raise UnsafeURLError(f"No network addresses resolved for '{hostname}'.")
+
+    for entry in addr_info:
+        sockaddr = entry[4]
+        ip_str = sockaddr[0]
+        # Strip IPv6 scope id if present
+        ip_clean = ip_str.split("%", 1)[0]
+        if _is_disallowed_ip(ip_clean):
+            raise UnsafeURLError("Target host resolves to a restricted network address.")
+
+    return cleaned
+
+
+def sanitize_segment(value: str | None, fallback: str = "untitled", max_len: int = 80) -> str:
+    """Sanitize a single path segment or filename stem safely across OSes."""
+    raw = (value or "").strip()
+    # Replace path separators and control/invalid chars
+    cleaned = re.sub(r'[<>:"/\\|?*\x00-\x1f]', " ", raw)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" .")
+    if not cleaned or cleaned in (".", ".."):
+        cleaned = fallback
+    if cleaned.upper() in _WINDOWS_RESERVED:
+        cleaned = f"_{cleaned}"
+    if len(cleaned) > max_len:
+        cleaned = cleaned[:max_len].rstrip(" .")
+    return cleaned or fallback
+
+
+def resolve_template_string(template_or_preset: str) -> str:
+    """Resolve a named preset or return the custom template string."""
+    key = (template_or_preset or "by_creator").strip()
+    return _PRESET_TEMPLATES.get(key, key)
+
+
+def build_organized_relpath(
+    template_or_preset: str,
+    metadata: dict[str, str],
+    ext: str,
+) -> PurePosixPath:
+    """Render a safe relative POSIX path inside the job output folder."""
+    raw_template = resolve_template_string(template_or_preset)
+
+    safe_tokens = {
+        "title": sanitize_segment(metadata.get("title"), "untitled", 90),
+        "uploader": sanitize_segment(metadata.get("uploader"), "Unknown Creator", 60),
+        "artist": sanitize_segment(metadata.get("artist") or metadata.get("uploader"), "Unknown Artist", 60),
+        "album": sanitize_segment(metadata.get("album"), "Singles", 60),
+        "index": sanitize_segment(metadata.get("index"), "01", 12),
+        "track": sanitize_segment(metadata.get("track") or metadata.get("index"), "01", 12),
+        "year": sanitize_segment(metadata.get("year"), "Unknown Year", 8),
+        "genre": sanitize_segment(metadata.get("genre"), "Media", 32),
+    }
+
+    rendered = raw_template
+    for key, val in safe_tokens.items():
+        rendered = rendered.replace(f"{{{key}}}", val)
+
+    # Remove any unrecognized placeholders cleanly
+    rendered = re.sub(r"\{[a-zA-Z0-9_]+\}", "", rendered)
+
+    parts = [
+        sanitize_segment(part, "item", 90)
+        for part in rendered.replace("\\", "/").split("/")
+        if part.strip() and part.strip() not in (".", "..")
+    ]
+    if not parts:
+        parts = [safe_tokens["title"]]
+
+    clean_ext = re.sub(r"[^a-zA-Z0-9]", "", ext.lower()) or "mp4"
+    parts[-1] = f"{parts[-1]}.{clean_ext}"
+    return PurePosixPath(*parts)
+
+
+def safe_resolve_under(base_dir: Path, rel_path: str) -> Path:
+    """Resolve *rel_path* strictly inside *base_dir*, preventing traversal."""
+    root = base_dir.resolve()
+    normalized = rel_path.replace("\\", "/").lstrip("/")
+    if not normalized or ".." in PurePosixPath(normalized).parts:
+        raise UnsafePathError("Invalid relative file path.")
+    candidate = (root / normalized).resolve()
+    if candidate == root or not candidate.is_relative_to(root):
+        raise UnsafePathError("Path escapes job directory.")
+    return candidate
