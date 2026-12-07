@@ -81,7 +81,7 @@ export function StreamIntake({
       </div>
 
       <form onSubmit={handleSubmit} noValidate className="space-y-3">
-        <div className="flex flex-col sm:flex-row sm:items-center gap-1.5 p-1.5 rounded-xl bg-white border border-[#e2e8f0] shadow-[0_2px_12px_-2px_rgba(15,23,42,0.06),0_1px_2px_rgba(15,23,42,0.04)] focus-within:border-[#2563eb] focus-within:ring-3 focus-within:ring-[#2563eb]/12 transition-[border-color,box-shadow] duration-150">
+        <div className="flex flex-col sm:flex-row sm:items-center gap-1.5 p-1.5 rounded-xl bg-white border border-[#e2e8f0] shadow-[0_2px_12px_-2px_rgba(15,23,42,0.06),0_1px_2px_rgba(15,23,42,0.04)] focus-within:border-blue-500 focus-within:ring-2 focus-within:ring-blue-500/20 transition-[border-color,box-shadow] duration-150">
           <div className="flex-1 min-w-0 flex items-center pl-2.5 pr-1">
             <Link2
               size={17}
@@ -100,7 +100,7 @@ export function StreamIntake({
               required
               aria-required="true"
               aria-invalid={Boolean(activeError)}
-              className="w-full min-w-0 min-h-[40px] bg-transparent border-0 text-sm text-[#0f172a] placeholder:text-[#94a3b8] focus:outline-none"
+              className="w-full min-w-0 min-h-[40px] bg-transparent border-0 text-sm text-[#0f172a] placeholder:text-[#94a3b8] outline-none focus:outline-none focus-visible:outline-none focus:ring-0 focus-visible:ring-0"
               placeholder="Paste a public media or .m3u8 URL..."
               value={url}
               onChange={(e) => {

@@ -10,8 +10,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     ffmpeg \
     ca-certificates \
     curl \
-    nodejs \
     && rm -rf /var/lib/apt/lists/*
+
+# Official Deno binary as default JS runtime for yt-dlp public extractors
+COPY --from=denoland/deno:bin /deno /usr/local/bin/deno
+RUN chmod 755 /usr/local/bin/deno && deno --version
 
 # Non-root UID 1000 for Hugging Face Spaces Docker SDK & Render compatibility
 RUN useradd -m -u 1000 appuser
@@ -19,7 +22,7 @@ RUN useradd -m -u 1000 appuser
 WORKDIR /app
 
 COPY requirements.txt .
-RUN pip install --upgrade pip && pip install -r requirements.txt
+RUN pip install --upgrade pip && pip install --upgrade -r requirements.txt
 
 COPY --chown=appuser:appuser app ./app
 RUN mkdir -p /app/data/jobs && chown -R appuser:appuser /app/data
