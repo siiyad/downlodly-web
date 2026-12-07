@@ -1,58 +1,39 @@
 # Downlodly Web
 
-A production-grade, zero-terminal web application for inspecting, converting, tagging, and organizing **open, non-DRM media streams** (HLS `.m3u8` streams, public videos, playlists, and audio extraction with structured metadata and folder templates).
+A minimalist, light-only web utility for inspecting, converting, trimming, tagging, and downloading **open, non-DRM media streams** (HLS `.m3u8` streams, public videos, playlists, and audio extraction).
 
-## Split Architecture
-
-Standard serverless runtimes (such as Vercel Functions) impose 10-60s execution limits, 4.5 MB payload caps, and lack native FFmpeg binaries. Downlodly solves this with a split monorepo architecture:
+## Architecture
 
 ```text
 downlodly-web/
-├── frontend/          # Next.js 16 (App Router, TypeScript, Tailwind CSS) -> Vercel
-├── backend/           # Python 3.12 FastAPI + yt-dlp + FFmpeg + mutagen (Dockerized) -> Hugging Face Spaces / Render
-├── docker-compose.yml # One-command local full-stack runner (fallback for rate-limited cloud IPs)
-├── DESIGN.md          # Google Stitch design system tokens & component specifications
-├── SPEC.md            # Architecture & API contract
-└── README.md          # Setup, architecture, and deployment guide
+├── frontend/          # Next.js 16 (App Router, TypeScript, Tailwind CSS) + Server API Proxy
+├── backend/           # Python 3.12 FastAPI + yt-dlp + FFmpeg + mutagen (Dockerized)
+├── docker-compose.yml # Local full-stack runner
+└── render.yaml        # Backend Docker service spec
 ```
 
-### Live Endpoints
-- **Frontend (Vercel Production):** https://downlodly.vercel.app
-- **Backend Worker (Render Docker):** https://downlodly-api.onrender.com (Health check: `https://downlodly-api.onrender.com/api/health`)
-- **GitHub Repository:** https://github.com/siiyad/downlodly-web
-
-## Key Features
-- **Stream & Playlist Inspector (`/api/probe`)**: Detects direct video/audio streams, `.m3u8` HLS manifests, and playlists without downloading first. Explicitly blocks DRM-encrypted streams and private/SSRF network targets.
-- **Zero-Terminal Conversion & Trim (`/api/jobs`)**:
-  - Video containers: `MP4`, `MKV`, `WEBM` (with resolution ceilings up to 4K or explicit stream selection).
-  - Audio extraction: `MP3`, `M4A`, `FLAC`, `OPUS`, `WAV` (`128k` to `320k`).
-  - Optional start/end timestamp clipping (`MM:SS` or `HH:MM:SS`) and English subtitle fetching.
-- **Structured Metadata & Folder Organization**:
-  - Embeds ID3v2 / MP4 / FLAC / Opus tags and cover artwork via `mutagen` and `ffmpeg`.
-  - Organizes outputs using preset or custom templates (`{uploader}/{album}/{index} - {title}`) with live path preview.
-  - Downloads as single files, organized `.zip` bundles, or writes directly to a chosen local directory in Chromium browsers via the File System Access API.
-- **Real-Time SSE Telemetry (`/api/jobs/{id}/events`)**: Streams download progress, speed, byte counts, stage transitions, and execution logs to the browser.
-- **Runtime Worker & Session Cookies Settings**: Switch between the hosted cloud worker and `http://localhost:8000` or attach optional temporary in-memory `cookies.txt` per request directly in the Studio Settings dialog if a cloud IP encounters upstream rate limits.
+- All browser API requests go strictly through Next.js server-side proxy routes (`/api/inspect`, `/api/jobs`, `/api/jobs/[id]/events`, `/api/jobs/[id]/download`, `/api/thumbnail`) configured via the server-only `DOWNLODLY_API_URL` environment variable.
+- Every download job is isolated with a high-entropy per-job token (`HttpOnly` cookie on the frontend proxy + `X-Job-Token` verification on the backend). Global job listing is disabled (`403`), and `/api/health` returns only `{"status": "ok"}`.
 
 ## Local Development
 
-### Option 1: One-Command Docker Compose
+### Option 1: Docker Compose
 ```bash
 docker compose up --build
 ```
-- Frontend: `http://localhost:3000`
-- Backend API: `http://localhost:8000` (health check at `/health`)
+- Frontend: `http://127.0.0.1:3000`
+- Backend health: `http://127.0.0.1:8000/api/health`
 
-### Option 2: Run Natively (Python + Node)
-1. **Backend** (requires Python 3.12+ and `ffmpeg` on `PATH`):
+### Option 2: Run Natively
+1. **Backend** (Python 3.12+ and `ffmpeg` on `PATH`):
    ```bash
    cd backend
    python -m venv .venv
    # Windows: .venv\Scripts\activate  |  macOS/Linux: source .venv/bin/activate
    pip install -r requirements.txt
-   uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+   uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
    ```
-2. **Frontend** (requires Node 20+):
+2. **Frontend** (Node 20+):
    ```bash
    cd frontend
    cp .env.example .env.local
@@ -64,7 +45,7 @@ docker compose up --build
 - **Backend tests**:
   ```bash
   cd backend
-  pytest -v
+  python -m pytest -v
   ```
 - **Frontend checks**:
   ```bash
@@ -74,5 +55,5 @@ docker compose up --build
   npm run build
   ```
 
-## Legal & Compliance Scope
-Downlodly is designed exclusively for **open, non-DRM media streams** (public-domain/Creative Commons media, open HLS feeds, user-owned streams). DRM-protected streams and internal/private network URLs are rejected at validation and probe stages.
+## Legal Scope
+Downlodly is designed exclusively for **open, non-DRM media streams**. DRM-protected streams and private/internal network URLs are rejected at validation and inspection stages.

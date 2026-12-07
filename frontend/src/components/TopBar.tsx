@@ -1,135 +1,79 @@
 "use client";
 
-import { Download, Moon, Settings, Sun } from "lucide-react";
-import type { ThemeMode } from "@/lib/types";
+import { History } from "lucide-react";
 
 interface TopBarProps {
-  engineState: "ready" | "waking" | "offline";
-  theme: ThemeMode;
-  onToggleTheme: () => void;
-  activeCount: number;
-  totalCount: number;
-  onOpenDownloads: () => void;
-  onOpenSettings: () => void;
+  historyCount: number;
+  onOpenHistory: () => void;
+  onResetHome: () => void;
 }
 
 export function TopBar({
-  engineState,
-  theme,
-  onToggleTheme,
-  activeCount,
-  totalCount,
-  onOpenDownloads,
-  onOpenSettings,
+  historyCount,
+  onOpenHistory,
+  onResetHome,
 }: TopBarProps) {
-  const statusLabel =
-    engineState === "ready"
-      ? "Engine Ready"
-      : engineState === "waking"
-        ? "Waking Engine..."
-        : "Engine Offline";
-
-  const beaconClass =
-    engineState === "ready"
-      ? "studio-status-beacon studio-status-beacon--ready"
-      : engineState === "waking"
-        ? "studio-status-beacon studio-status-beacon--waking"
-        : "studio-status-beacon studio-status-beacon--offline";
-
-  const badgeCount = activeCount > 0 ? activeCount : totalCount;
-
   return (
-    <header className="studio-header">
-      <div className="container studio-header-inner">
-        <a href="#intake" className="studio-wordmark shrink-0" aria-label="Downlodly home">
-          <span className="studio-logo-badge" aria-hidden="true">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+    <header className="sticky top-0 z-30 h-14 bg-white/90 backdrop-blur-md border-b border-[#e2e8f0]">
+      <div className="max-w-4xl mx-auto h-full px-4 sm:px-6 flex items-center justify-between gap-4">
+        <a
+          href="#top"
+          onClick={(e) => {
+            e.preventDefault();
+            onResetHome();
+          }}
+          className="inline-flex items-center gap-2.5 text-[#0f172a] no-underline rounded-lg py-1 pr-2 transition-opacity duration-150 hover:opacity-80"
+          aria-label="Downlodly home"
+        >
+          <span
+            className="w-7 h-7 rounded-lg bg-[#0f172a] flex items-center justify-center shrink-0"
+            aria-hidden="true"
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none">
               <path
-                d="M12 2.5L20.5 7.5V16.5L12 21.5L3.5 16.5V7.5L12 2.5Z"
-                stroke="currentColor"
-                strokeWidth="1.75"
-                strokeLinejoin="round"
-                style={{ color: "var(--color-accent-text)" }}
-              />
-              <path
-                d="M12 2.5L20.5 7.5L12 12.5L3.5 7.5L12 2.5Z"
-                fill="currentColor"
-                style={{ color: "var(--color-accent)" }}
-              />
-              <path
-                d="M12 12.5V21.5"
-                stroke="currentColor"
-                strokeWidth="1.75"
+                d="M12 4.5V15.5"
+                stroke="#FFFFFF"
+                strokeWidth="2.25"
                 strokeLinecap="round"
-                style={{ color: "var(--color-accent-text)" }}
+              />
+              <path
+                d="M7.75 11.75L12 16L16.25 11.75"
+                stroke="#FFFFFF"
+                strokeWidth="2.25"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+              <path
+                d="M6.5 19.5H17.5"
+                stroke="#60A5FA"
+                strokeWidth="2.25"
+                strokeLinecap="round"
               />
             </svg>
           </span>
-          <span className="text-base sm:text-xl">Downlodly</span>
+          <span className="text-[15px] font-semibold tracking-tight text-[#0f172a]">
+            Downlodly
+          </span>
         </a>
 
-        <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
-          <div className="studio-status-pill whitespace-nowrap" role="status" aria-live="polite">
-            <span className={beaconClass} aria-hidden="true" />
-            <span className="hidden sm:inline">{statusLabel}</span>
-            <span className="sm:hidden">
-              {engineState === "ready" ? "Ready" : engineState === "waking" ? "Waking" : "Offline"}
+        <button
+          type="button"
+          onClick={onOpenHistory}
+          className="inline-flex items-center gap-2 min-h-[36px] px-3 rounded-lg text-sm font-medium text-[#334155] bg-transparent border border-transparent hover:bg-[#f8fafc] hover:border-[#e2e8f0] hover:text-[#0f172a] transition-[background-color,border-color,color] duration-150 cursor-pointer"
+          aria-label={
+            historyCount > 0
+              ? `Open history (${historyCount} saved)`
+              : "Open history"
+          }
+        >
+          <History size={16} aria-hidden="true" className="text-[#475569]" />
+          <span>History</span>
+          {historyCount > 0 ? (
+            <span className="tabular-nums inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full text-[11px] font-semibold bg-[#f1f5f9] text-[#0f172a] border border-[#e2e8f0]">
+              {historyCount}
             </span>
-          </div>
-
-          <button
-            type="button"
-            className="studio-icon-btn"
-            onClick={onToggleTheme}
-            aria-label={
-              theme === "dark" ? "Switch to light theme" : "Switch to dark theme"
-            }
-            title={theme === "dark" ? "Light theme" : "Dark theme"}
-          >
-            {theme === "dark" ? (
-              <Sun size={18} aria-hidden="true" />
-            ) : (
-              <Moon size={18} aria-hidden="true" />
-            )}
-          </button>
-
-          <button
-            type="button"
-            className="studio-icon-btn"
-            onClick={onOpenDownloads}
-            aria-label={`Downloads and history (${badgeCount})`}
-            title="Downloads & History"
-          >
-            <Download size={18} aria-hidden="true" />
-            {badgeCount > 0 ? (
-              <span
-                className="studio-mono absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full text-[10px] font-bold flex items-center justify-center"
-                style={{
-                  background:
-                    activeCount > 0
-                      ? "var(--color-accent)"
-                      : "var(--color-surface-track)",
-                  color:
-                    activeCount > 0
-                      ? "var(--color-accent-ink)"
-                      : "var(--color-ink)",
-                }}
-              >
-                {badgeCount}
-              </span>
-            ) : null}
-          </button>
-
-          <button
-            type="button"
-            className="studio-icon-btn"
-            onClick={onOpenSettings}
-            aria-label="Open studio settings"
-            title="Settings"
-          >
-            <Settings size={18} aria-hidden="true" />
-          </button>
-        </div>
+          ) : null}
+        </button>
       </div>
     </header>
   );

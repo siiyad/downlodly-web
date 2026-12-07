@@ -31,8 +31,6 @@ class ProbeError(Exception):
         *,
         title: str = "Could not inspect media",
         hint: str | None = None,
-        can_retry_with_cookies: bool = False,
-        can_retry_locally: bool = False,
     ) -> None:
         super().__init__(message)
         self.code = code
@@ -40,8 +38,6 @@ class ProbeError(Exception):
         self.message = message
         self.hint = hint
         self.status_code = status_code
-        self.can_retry_with_cookies = can_retry_with_cookies
-        self.can_retry_locally = can_retry_locally
 
     @classmethod
     def from_classified(cls, classified: ClassifiedMediaError) -> ProbeError:
@@ -51,8 +47,6 @@ class ProbeError(Exception):
             status_code=classified.status_code,
             title=classified.title,
             hint=classified.hint,
-            can_retry_with_cookies=classified.can_retry_with_cookies,
-            can_retry_locally=classified.can_retry_locally,
         )
 
 
@@ -220,11 +214,11 @@ def _sync_probe(
         raise ProbeError.from_classified(classified) from exc
     except ValueError as exc:
         raise ProbeError(
-            "INVALID_COOKIES",
-            str(exc),
+            "INVALID_INPUT",
+            "Invalid request parameters.",
             status_code=400,
-            title="Invalid session cookies file",
-            hint="Provide a standard Netscape cookies.txt under 512 KB.",
+            title="Invalid request",
+            hint="Verify your URL and try again.",
         ) from exc
     except Exception as exc:
         classified = classify_media_error(exc, context="inspect")
@@ -236,7 +230,7 @@ def _sync_probe(
             "No playable stream metadata was returned for this URL.",
             status_code=422,
             title="No stream metadata returned",
-            hint="Confirm the link opens publicly in a browser, or test with a direct .mp4 / .m3u8 URL.",
+            hint="Confirm the link opens publicly in a browser, or use a direct .mp4 / .m3u8 URL.",
         )
 
     if _is_drm_protected(info):

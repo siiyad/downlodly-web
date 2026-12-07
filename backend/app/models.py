@@ -13,9 +13,6 @@ class ErrorBody(BaseModel):
     title: str = "Request error"
     message: str
     hint: str | None = None
-    can_retry_with_cookies: bool = False
-    can_retry_locally: bool = False
-    details: Any | None = None
 
 
 class APIErrorResponse(BaseModel):
@@ -186,6 +183,7 @@ class JobRecord(BaseModel):
 
 class CreateJobResponse(BaseModel):
     job_id: str
+    access_token: str
     status: JobStage
     created_at: datetime
     events_url: str
@@ -193,13 +191,4 @@ class CreateJobResponse(BaseModel):
 
 
 class HealthResponse(BaseModel):
-    status: str
-    app: str
-    version: str
-    ffmpeg: bool
-    yt_dlp: bool
-    yt_dlp_version: str
-    ffmpeg_version: str
-    active_jobs: int
-    total_jobs: int
-    disk_free_bytes: int
+    status: str = "ok"

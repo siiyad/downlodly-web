@@ -21,15 +21,11 @@ export type JobStage =
   | "failed"
   | "cancelled";
 
-export type ThemeMode = "dark" | "light";
-
 export interface StructuredErrorDetail {
   code: string;
   title: string;
   message: string;
   hint?: string | null;
-  can_retry_with_cookies?: boolean;
-  can_retry_locally?: boolean;
 }
 
 export interface MediaFormatOption {
@@ -69,7 +65,6 @@ export interface ProbeResponse {
   source_type: "single" | "hls" | "playlist" | string;
   url: string;
   webpage_url: string;
-  extractor: string;
   title: string;
   uploader: string;
   duration_seconds: number | null;
@@ -109,7 +104,6 @@ export interface CreateJobRequest {
   embed_subtitles: boolean;
   clip_start?: string;
   clip_end?: string;
-  cookies_txt?: string;
   organization: OrganizationConfig;
 }
 
@@ -146,7 +140,6 @@ export interface JobRecord {
   mode: JobMode;
   container: ContainerFormat;
   title: string;
-  source_url: string;
   percent: number;
   speed_bps: number | null;
   eta_seconds: number | null;
@@ -158,7 +151,6 @@ export interface JobRecord {
   outputs: OutputFileInfo[];
   zip_ready: boolean;
   zip_size_bytes: number | null;
-  logs: string[];
   error: string | null;
   error_detail?: StructuredErrorDetail | null;
   created_at: string;
@@ -168,28 +160,12 @@ export interface JobRecord {
   fromLocalHistory?: boolean;
 }
 
-export interface HealthResponse {
-  status: string;
-  app: string;
-  version: string;
-  ffmpeg: boolean;
-  yt_dlp: boolean;
-  yt_dlp_version: string;
-  ffmpeg_version: string;
-  active_jobs: number;
-  total_jobs: number;
-  disk_free_bytes: number;
-}
-
 export interface APIErrorPayload {
   error?: {
     code?: string;
     title?: string;
     message?: string;
     hint?: string | null;
-    can_retry_with_cookies?: boolean;
-    can_retry_locally?: boolean;
-    details?: unknown;
   };
   detail?: string;
 }

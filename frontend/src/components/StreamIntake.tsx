@@ -1,54 +1,26 @@
 "use client";
 
-import { ClipboardPaste, Cookie, Link2, Search, X } from "lucide-react";
+import { ClipboardPaste, Link2, Loader2, X } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { ErrorAlertCard } from "@/components/ErrorAlertCard";
 import type { StructuredErrorDetail } from "@/lib/types";
 
-export const SAMPLE_STREAMS: ReadonlyArray<{ label: string; url: string }> = [
-  {
-    label: "Sintel Trailer (MP4)",
-    url: "https://media.w3.org/2010/05/sintel/trailer.mp4",
-  },
-  {
-    label: "Mux Stream (HLS)",
-    url: "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8",
-  },
-  {
-    label: "Apple BipBop (HLS)",
-    url: "https://devstreaming-cdn.apple.com/videos/streaming/examples/img_bipbop_adv_example_fmp4/master.m3u8",
-  },
-];
-
-const RECOGNIZED_FORMATS = [
-  "HLS .m3u8",
-  "MP4 / WebM",
-  "Audio Extract",
-  "Playlists",
-] as const;
-
 interface StreamIntakeProps {
   url: string;
   onChangeUrl: (next: string) => void;
-  onProbe: (targetUrl: string, overrideCookies?: string) => void;
+  onInspect: (targetUrl: string) => void;
   isProbing: boolean;
   error: StructuredErrorDetail | null;
   onClearError: () => void;
-  hasSessionCookies: boolean;
-  onSaveCookiesAndRetry: (cookiesText: string, targetUrl: string) => void;
-  onOpenSettings: () => void;
 }
 
 export function StreamIntake({
   url,
   onChangeUrl,
-  onProbe,
+  onInspect,
   isProbing,
   error,
   onClearError,
-  hasSessionCookies,
-  onSaveCookiesAndRetry,
-  onOpenSettings,
 }: StreamIntakeProps) {
   const [touched, setTouched] = useState(false);
 
@@ -59,9 +31,8 @@ export function StreamIntake({
   const syntaxError: StructuredErrorDetail | null = isInvalidSyntax
     ? {
         code: "INVALID_URL_SYNTAX",
-        title: "Invalid media URL format",
-        message: "Enter a complete public http:// or https:// media or playlist address.",
-        hint: "You can also pick one of the sample streams below to test immediately.",
+        title: "Invalid media URL",
+        message: "Enter a complete public http:// or https:// stream or video address.",
       }
     : null;
 
@@ -71,7 +42,7 @@ export function StreamIntake({
     e.preventDefault();
     setTouched(true);
     if (!trimmed || !/^https?:\/\/\S+$/i.test(trimmed)) return;
-    onProbe(trimmed);
+    onInspect(trimmed);
   }
 
   async function handlePaste() {
@@ -83,171 +54,117 @@ export function StreamIntake({
         onClearError();
         setTouched(true);
         if (/^https?:\/\/\S+$/i.test(next)) {
-          onProbe(next);
+          onInspect(next);
         }
       }
     } catch {
-      // Clipboard permission denied; user can paste manually with Ctrl+V
+      // Clipboard access unavailable; user can paste via keyboard
     }
-  }
-
-  function handleTrySample(sampleUrl: string) {
-    onChangeUrl(sampleUrl);
-    onClearError();
-    setTouched(true);
-    onProbe(sampleUrl);
   }
 
   return (
     <section
       id="intake"
-      className="studio-panel p-6 sm:p-8"
       aria-labelledby="intake-heading"
+      className="w-full space-y-5"
     >
-      <div className="max-w-3xl mx-auto text-center space-y-5">
-        <div className="flex flex-wrap items-center justify-center gap-2">
-          {RECOGNIZED_FORMATS.map((label) => (
-            <span key={label} className="studio-chip">
-              {label}
-            </span>
-          ))}
-          {hasSessionCookies ? (
-            <button
-              type="button"
-              onClick={onOpenSettings}
-              className="studio-chip"
-              style={{
-                color: "var(--color-success)",
-                borderColor: "var(--color-success-border)",
-                background: "var(--color-success-soft)",
-              }}
-            >
-              <Cookie size={12} aria-hidden="true" />
-              <span>Session cookies active</span>
-            </button>
-          ) : null}
-        </div>
-
-        <div className="space-y-2">
-          <h1
-            id="intake-heading"
-            className="text-2xl sm:text-4xl font-bold"
-            style={{ color: "var(--color-ink)" }}
-          >
-            Inspect, convert, and organize open media
-          </h1>
-          <p
-            className="text-sm sm:text-base max-w-2xl mx-auto"
-            style={{ color: "var(--color-muted)" }}
-          >
-            Paste any open stream or playlist URL to preview tracks, clip segments, tag metadata, and export cleanly.
-          </p>
-        </div>
-
-        <form onSubmit={handleSubmit} noValidate className="space-y-3">
-          <div className="studio-intake-bar">
-            <div className="flex-1 min-w-0 flex items-center">
-              <Link2
-                size={18}
-                aria-hidden="true"
-                className="ml-2.5 shrink-0"
-                style={{ color: "var(--color-muted)" }}
-              />
-              <label htmlFor="stream-url-input" className="visually-hidden">
-                Media stream or playlist URL
-              </label>
-              <input
-                id="stream-url-input"
-                name="streamUrl"
-                type="url"
-                inputMode="url"
-                autoComplete="url"
-                required
-                aria-required="true"
-                aria-invalid={Boolean(activeError)}
-                className="studio-intake-input"
-                placeholder="Paste HLS (.m3u8), MP4, WebM, or public media URL..."
-                value={url}
-                onChange={(e) => {
-                  onChangeUrl(e.target.value);
-                  if (error) onClearError();
-                }}
-                onBlur={() => setTouched(true)}
-              />
-              {url ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    onChangeUrl("");
-                    onClearError();
-                    setTouched(false);
-                  }}
-                  aria-label="Clear URL"
-                  className="studio-btn studio-btn-ghost studio-btn-sm shrink-0 mr-1"
-                >
-                  <X size={15} aria-hidden="true" />
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={handlePaste}
-                  aria-label="Paste URL from clipboard"
-                  className="studio-btn studio-btn-sm shrink-0 mr-1"
-                >
-                  <ClipboardPaste size={14} aria-hidden="true" />
-                  <span className="hidden sm:inline">Paste</span>
-                </button>
-              )}
-            </div>
-
-            <button
-              type="submit"
-              disabled={isProbing}
-              className="studio-btn studio-btn-primary sm:min-w-[158px]"
-            >
-              <Search size={16} aria-hidden="true" />
-              <span>{isProbing ? "Inspecting..." : "Inspect Media"}</span>
-            </button>
-          </div>
-        </form>
-
-        <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
-          <span className="studio-mono text-xs" style={{ color: "var(--color-muted)" }}>
-            Try a sample:
-          </span>
-          {SAMPLE_STREAMS.map((sample) => (
-            <button
-              key={sample.url}
-              type="button"
-              disabled={isProbing}
-              onClick={() => handleTrySample(sample.url)}
-              className="studio-sample-pill"
-            >
-              {sample.label}
-            </button>
-          ))}
-        </div>
-
-        {activeError ? (
-          <div className="text-left pt-2">
-            <ErrorAlertCard
-              error={activeError}
-              hasSessionCookies={hasSessionCookies}
-              onAttachCookiesAndRetry={(cookiesText) => {
-                if (trimmed) {
-                  onSaveCookiesAndRetry(cookiesText, trimmed);
-                }
-              }}
-              onOpenSettings={onOpenSettings}
-              onTrySample={() => handleTrySample(SAMPLE_STREAMS[1].url)}
-              onDismiss={() => {
-                onClearError();
-                setTouched(false);
-              }}
-            />
-          </div>
-        ) : null}
+      <div className="text-center space-y-2">
+        <h1
+          id="intake-heading"
+          className="text-2xl sm:text-3xl font-semibold tracking-tight text-[#0f172a]"
+        >
+          Download and convert open media
+        </h1>
+        <p className="text-sm sm:text-base text-[#64748b] max-w-xl mx-auto">
+          Paste a public stream or video link to choose a format and download.
+        </p>
       </div>
+
+      <form onSubmit={handleSubmit} noValidate className="space-y-3">
+        <div className="flex flex-col sm:flex-row sm:items-center gap-1.5 p-1.5 rounded-xl bg-white border border-[#e2e8f0] shadow-[0_2px_12px_-2px_rgba(15,23,42,0.06),0_1px_2px_rgba(15,23,42,0.04)] focus-within:border-[#2563eb] focus-within:ring-3 focus-within:ring-[#2563eb]/12 transition-[border-color,box-shadow] duration-150">
+          <div className="flex-1 min-w-0 flex items-center pl-2.5 pr-1">
+            <Link2
+              size={17}
+              aria-hidden="true"
+              className="text-[#64748b] shrink-0 mr-2.5"
+            />
+            <label htmlFor="stream-url-input" className="sr-only">
+              Media stream or video URL
+            </label>
+            <input
+              id="stream-url-input"
+              name="streamUrl"
+              type="url"
+              inputMode="url"
+              autoComplete="url"
+              required
+              aria-required="true"
+              aria-invalid={Boolean(activeError)}
+              className="w-full min-w-0 min-h-[40px] bg-transparent border-0 text-sm text-[#0f172a] placeholder:text-[#94a3b8] focus:outline-none"
+              placeholder="Paste a public media or .m3u8 URL..."
+              value={url}
+              onChange={(e) => {
+                onChangeUrl(e.target.value);
+                if (error) onClearError();
+              }}
+              onBlur={() => setTouched(true)}
+            />
+            {url ? (
+              <button
+                type="button"
+                onClick={() => {
+                  onChangeUrl("");
+                  onClearError();
+                  setTouched(false);
+                }}
+                aria-label="Clear URL"
+                className="inline-flex items-center justify-center w-8 h-8 rounded-lg text-[#64748b] hover:text-[#0f172a] hover:bg-[#f8fafc] transition-colors duration-150 shrink-0 cursor-pointer"
+              >
+                <X size={15} aria-hidden="true" />
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={handlePaste}
+                aria-label="Paste URL from clipboard"
+                title="Paste from clipboard"
+                className="inline-flex items-center justify-center w-9 h-9 rounded-lg text-[#475569] hover:text-[#0f172a] hover:bg-[#f8fafc] transition-colors duration-150 shrink-0 cursor-pointer"
+              >
+                <ClipboardPaste size={16} aria-hidden="true" />
+              </button>
+            )}
+          </div>
+
+          <button
+            type="submit"
+            disabled={isProbing}
+            className="inline-flex items-center justify-center gap-2 min-h-[42px] px-5 rounded-lg bg-[#2563eb] hover:bg-[#1d4ed8] disabled:opacity-60 text-white text-sm font-semibold transition-colors duration-150 shrink-0 cursor-pointer disabled:cursor-not-allowed active:translate-y-px"
+          >
+            {isProbing ? (
+              <>
+                <Loader2 size={15} aria-hidden="true" className="animate-spin" />
+                <span>Fetching...</span>
+              </>
+            ) : (
+              <span>Fetch</span>
+            )}
+          </button>
+        </div>
+
+        <p className="text-center text-xs text-[#64748b]">
+          Supports open HLS (.m3u8), MP4, WebM, and audio extraction.
+        </p>
+      </form>
+
+      {activeError ? (
+        <ErrorAlertCard
+          error={activeError}
+          onDismiss={() => {
+            onClearError();
+            setTouched(false);
+          }}
+        />
+      ) : null}
     </section>
   );
 }

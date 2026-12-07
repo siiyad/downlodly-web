@@ -256,9 +256,10 @@ def test_fastapi_health_probe_and_job_lifecycle(tmp_path: Path) -> None:
         health = client.get("/api/health")
         assert health.status_code == 200
         body = health.json()
-        assert body["status"] == "ok"
-        assert body["ffmpeg"] is True
-        assert body["ffmpeg_version"] != "unavailable"
+        assert body == {"status": "ok"}
+
+        # Global job listing must be disabled/blocked
+        assert client.get("/api/jobs").status_code == 403
 
         # SSRF rejection via API must return 400
         for ssrf_url in (
@@ -296,12 +297,24 @@ def test_fastapi_health_probe_and_job_lifecycle(tmp_path: Path) -> None:
                 },
             )
             assert create_res.status_code == 202
-            job_id = create_res.json()["job_id"]
+            created_body = create_res.json()
+            job_id = created_body["job_id"]
+            token = created_body["access_token"]
+            assert len(token) >= 24
+            auth_headers = {"X-Job-Token": token}
 
-            # Poll until completed
+            # Unauthorized access without token or wrong token must return 403
+            assert client.get(f"/api/jobs/{job_id}").status_code == 403
+            assert client.get(f"/api/jobs/{job_id}", headers={"X-Job-Token": "wrong-token"}).status_code == 403
+            assert client.get(f"/api/jobs/{job_id}/events").status_code == 403
+            assert client.get(f"/api/jobs/{job_id}/download").status_code == 403
+            assert client.post(f"/api/jobs/{job_id}/cancel").status_code == 403
+            assert client.delete(f"/api/jobs/{job_id}").status_code == 403
+
+            # Poll until completed with valid token
             final_job = None
             for _ in range(40):
-                status_res = client.get(f"/api/jobs/{job_id}")
+                status_res = client.get(f"/api/jobs/{job_id}", headers=auth_headers)
                 assert status_res.status_code == 200
                 final_job = status_res.json()
                 if final_job["status"] in ("completed", "failed"):
@@ -314,17 +327,17 @@ def test_fastapi_health_probe_and_job_lifecycle(tmp_path: Path) -> None:
             assert len(final_job["outputs"]) == 1
             assert final_job["outputs"][0]["relative_path"] == "Blender Open/Open Stream Demo.mp3"
 
-            dl_res = client.get(f"/api/jobs/{job_id}/download")
+            dl_res = client.get(f"/api/jobs/{job_id}/download", headers=auth_headers)
             assert dl_res.status_code == 200
             assert len(dl_res.content) > 500
 
-            zip_res = client.get(f"/api/jobs/{job_id}/download?bundle=zip")
+            zip_res = client.get(f"/api/jobs/{job_id}/download?bundle=zip", headers=auth_headers)
             assert zip_res.status_code == 200
             assert zip_res.headers["content-type"] == "application/zip"
 
-            del_res = client.delete(f"/api/jobs/{job_id}")
+            del_res = client.delete(f"/api/jobs/{job_id}", headers=auth_headers)
             assert del_res.status_code == 200
-            assert client.get(f"/api/jobs/{job_id}").status_code == 404
+            assert client.get(f"/api/jobs/{job_id}", headers=auth_headers).status_code in (403, 404)
 
 
 def test_real_mux_hls_stream_ffprobe_and_cleanup(tmp_path: Path) -> None:
@@ -367,11 +380,13 @@ def test_real_mux_hls_stream_ffprobe_and_cleanup(tmp_path: Path) -> None:
             },
         )
         assert create_res.status_code == 202
-        job_id = create_res.json()["job_id"]
+        created_body = create_res.json()
+        job_id = created_body["job_id"]
+        auth_headers = {"X-Job-Token": created_body["access_token"]}
 
         final_job = None
         for _ in range(180):
-            status_res = client.get(f"/api/jobs/{job_id}")
+            status_res = client.get(f"/api/jobs/{job_id}", headers=auth_headers)
             assert status_res.status_code == 200
             final_job = status_res.json()
             if final_job["status"] in ("completed", "failed"):
@@ -382,7 +397,7 @@ def test_real_mux_hls_stream_ffprobe_and_cleanup(tmp_path: Path) -> None:
         assert final_job["status"] == "completed", f"Job failed: {final_job.get('error')}"
         assert len(final_job["outputs"]) == 1
 
-        dl_res = client.get(f"/api/jobs/{job_id}/download")
+        dl_res = client.get(f"/api/jobs/{job_id}/download", headers=auth_headers)
         assert dl_res.status_code == 200
         downloaded_mp4 = tmp_path / "verified_mux.mp4"
         downloaded_mp4.write_bytes(dl_res.content)
@@ -409,7 +424,7 @@ def test_real_mux_hls_stream_ffprobe_and_cleanup(tmp_path: Path) -> None:
         assert float(ff_info["format"]["duration"]) > 0.5
 
         # Cleanup temp artifacts and verify removal
-        del_res = client.delete(f"/api/jobs/{job_id}")
+        del_res = client.delete(f"/api/jobs/{job_id}", headers=auth_headers)
         assert del_res.status_code == 200
         assert not (settings.jobs_dir / job_id).exists()
 
@@ -449,13 +464,14 @@ def test_structured_cloud_ip_bot_check_without_stderr_leakage(tmp_path: Path) ->
             assert res.status_code == 429
             body = res.json()["error"]
             assert body["code"] == "CLOUD_IP_BOT_CHECK"
-            assert body["can_retry_with_cookies"] is True
-            assert body["can_retry_locally"] is True
             assert body["title"]
             assert body["hint"]
             assert "--cookies-from-browser" not in res.text
             assert "manually pass cook" not in res.text
-            assert "yt-dlp/wiki" not in res.text
+            assert "yt-dlp" not in res.text
+            assert "cookies.txt" not in res.text
+            assert "Settings" not in res.text
+            assert "FFmpeg" not in res.text
 
 
 def test_ephemeral_cookies_cleaned_up_and_never_persisted(tmp_path: Path) -> None:
@@ -519,9 +535,11 @@ def test_ephemeral_cookies_cleaned_up_and_never_persisted(tmp_path: Path) -> Non
                 },
             )
             assert job_res.status_code == 202
-            job_id = job_res.json()["job_id"]
+            created = job_res.json()
+            job_id = created["job_id"]
+            auth_headers = {"X-Job-Token": created["access_token"]}
             for _ in range(30):
-                st = client.get(f"/api/jobs/{job_id}").json()
+                st = client.get(f"/api/jobs/{job_id}", headers=auth_headers).json()
                 if st["status"] in ("completed", "failed"):
                     break
                 time.sleep(0.1)
@@ -551,3 +569,85 @@ def test_deduplicate_formats_keeps_audio_and_video_balanced() -> None:
     audio_opts = [f for f in deduped if f.kind == "audio_only"]
     assert len(audio_opts) == 2
     assert {f.format_id for f in audio_opts} == {"251", "140"}
+
+
+def test_security_privacy_and_sanitized_errors(tmp_path: Path) -> None:
+    """Verify health sanitization, cross-user token isolation, and zero stack/path leaks."""
+    settings = Settings(data_dir=tmp_path)
+    app = create_app(settings)
+
+    class FailingInternalYDL:
+        def __init__(self, _opts):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def extract_info(self, _url, download=False):
+            raise RuntimeError("Traceback at /tmp/secret_worker/app/job_manager.py line 99: internal failure")
+
+    with TestClient(app) as client:
+        # 1. /api/health & /health return ONLY {"status": "ok"} and OpenAPI docs are hidden
+        for endpoint in ("/", "/health", "/api/health"):
+            res = client.get(endpoint)
+            assert res.status_code == 200
+            assert res.json() == {"status": "ok"}
+        for hidden_path in ("/docs", "/redoc", "/openapi.json"):
+            assert client.get(hidden_path).status_code == 404
+
+        # 2. Global job listing is blocked
+        list_res = client.get("/api/jobs")
+        assert list_res.status_code == 403
+        assert list_res.json()["error"]["code"] == "FORBIDDEN"
+
+        # 3. Cross-user job token isolation & sanitized runtime failure
+        with (
+            patch("app.security.socket.getaddrinfo", return_value=[(2, 1, 6, "", ("93.184.216.34", 443))]),
+            patch("app.job_manager.yt_dlp.YoutubeDL", FailingInternalYDL),
+        ):
+            job_a = client.post(
+                "/api/jobs",
+                json={"url": "https://example.com/a.mp4", "mode": "video", "container": "mp4"},
+            ).json()
+            job_b = client.post(
+                "/api/jobs",
+                json={"url": "https://example.com/b.mp4", "mode": "video", "container": "mp4"},
+            ).json()
+
+            id_a, tok_a = job_a["job_id"], job_a["access_token"]
+            id_b, tok_b = job_b["job_id"], job_b["access_token"]
+            assert id_a != id_b and tok_a != tok_b
+
+            # Job A token cannot touch Job B on any job-scoped route
+            for method, path in (
+                ("GET", f"/api/jobs/{id_b}"),
+                ("GET", f"/api/jobs/{id_b}/events"),
+                ("GET", f"/api/jobs/{id_b}/download"),
+                ("GET", f"/api/jobs/{id_b}/file?path=out.mp4"),
+                ("POST", f"/api/jobs/{id_b}/cancel"),
+                ("DELETE", f"/api/jobs/{id_b}"),
+            ):
+                assert client.request(method, path).status_code == 403
+                assert client.request(method, path, headers={"X-Job-Token": tok_a}).status_code == 403
+
+            # Poll Job B with its own token and ensure failure leaks zero internal paths or tracebacks
+            st = None
+            for _ in range(30):
+                res = client.get(f"/api/jobs/{id_b}", headers={"X-Job-Token": tok_b})
+                assert res.status_code == 200
+                st = res.json()
+                if st["status"] in ("completed", "failed"):
+                    break
+                time.sleep(0.1)
+
+            assert st is not None
+            assert st["status"] == "failed"
+            serialized = str(st)
+            assert "/tmp/" not in serialized
+            assert "secret_worker" not in serialized
+            assert "Traceback" not in serialized
+            assert "FFmpeg" not in serialized
+            assert "yt-dlp" not in serialized

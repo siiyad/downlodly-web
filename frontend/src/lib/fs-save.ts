@@ -26,14 +26,15 @@ export function supportsDirectoryPicker(): boolean {
 }
 
 export async function saveOutputsToLocalDirectory(
-  baseUrl: string,
   jobId: string,
   outputs: OutputFileInfo[],
   onFileProgress?: (index: number, total: number, filename: string) => void,
 ): Promise<number> {
   const picker = (
     window as unknown as {
-      showDirectoryPicker?: (opts?: { mode?: string }) => Promise<FileSystemDirectoryHandleLike>;
+      showDirectoryPicker?: (opts?: {
+        mode?: string;
+      }) => Promise<FileSystemDirectoryHandleLike>;
     }
   ).showDirectoryPicker;
 
@@ -57,7 +58,7 @@ export async function saveOutputsToLocalDirectory(
       currentDir = await currentDir.getDirectoryHandle(folder, { create: true });
     }
 
-    const res = await fetch(getSingleFileUrl(baseUrl, jobId, fileInfo.relative_path));
+    const res = await fetch(getSingleFileUrl(jobId, fileInfo.relative_path));
     if (!res.ok) {
       throw new Error(`Failed to fetch ${fileInfo.relative_path} (${res.status}).`);
     }

@@ -14,19 +14,17 @@ class ClassifiedMediaError:
     message: str
     hint: str | None = None
     status_code: int = 422
-    can_retry_with_cookies: bool = False
-    can_retry_locally: bool = False
 
 
 def classify_media_error(raw_error: Exception | str, context: str = "inspect") -> ClassifiedMediaError:
-    """Map raw yt-dlp / extractor errors into clean, structured consumer-friendly errors.
+    """Map raw extractor errors into clean, structured consumer-friendly errors.
 
     Never returns raw CLI flags, truncated stderr fragments, or internal paths.
     """
     raw_text = str(raw_error or "").strip()
     lowered = raw_text.lower()
 
-    # 1. Cloud IP bot-check / rate-limiting (e.g. YouTube "Sign in to confirm you're not a bot")
+    # 1. Cloud IP bot-check / rate-limiting
     bot_markers = (
         "confirm you're not a bot",
         "confirm you\u2019re not a bot",
@@ -42,17 +40,13 @@ def classify_media_error(raw_error: Exception | str, context: str = "inspect") -
     if any(marker in lowered for marker in bot_markers):
         return ClassifiedMediaError(
             code="CLOUD_IP_BOT_CHECK",
-            title="Cloud server IP flagged for bot verification",
+            title="Upstream rate limit reached",
             message=(
-                "The media host temporarily challenged this shared cloud server IP with an anti-bot verification prompt. "
+                "The source host temporarily limited automated requests for this stream. "
                 "Your URL is valid, and nothing was downloaded."
             ),
-            hint=(
-                "Attach a temporary session cookies.txt file for this single request, or switch to a local worker in Settings."
-            ),
+            hint="Wait a moment and try again, or use a direct .mp4 or .m3u8 media URL.",
             status_code=429,
-            can_retry_with_cookies=True,
-            can_retry_locally=True,
         )
 
     # 2. DRM / encrypted licensing
@@ -72,13 +66,11 @@ def classify_media_error(raw_error: Exception | str, context: str = "inspect") -
                 "This stream uses encrypted Digital Rights Management (DRM). "
                 "Downlodly only processes open, non-DRM media streams."
             ),
-            hint="Choose an unencrypted public video, open HLS (.m3u8) feed, or Creative Commons source.",
+            hint="Choose an unencrypted public video or open HLS (.m3u8) feed.",
             status_code=422,
-            can_retry_with_cookies=False,
-            can_retry_locally=False,
         )
 
-    # 3. Private / login-gated / age-restricted content where cookies may help
+    # 3. Private / login-gated / age-restricted content
     auth_markers = (
         "private video",
         "members-only",
@@ -98,14 +90,10 @@ def classify_media_error(raw_error: Exception | str, context: str = "inspect") -
             code="UNSUPPORTED_OR_PRIVATE",
             title="Sign-in or access permission required",
             message=(
-                "This media item is restricted, private, or requires an authenticated session before the source will serve stream formats."
+                "This media item is restricted, private, or requires authentication before the source will serve stream formats."
             ),
-            hint=(
-                "If you have lawful access to this item, attach a temporary Netscape cookies.txt or run via a local worker in Settings."
-            ),
+            hint="Downlodly only processes publicly accessible, non-DRM media links.",
             status_code=422,
-            can_retry_with_cookies=True,
-            can_retry_locally=True,
         )
 
     # 4. Upstream timeouts / network resets
@@ -127,8 +115,6 @@ def classify_media_error(raw_error: Exception | str, context: str = "inspect") -
             ),
             hint="Verify the stream URL is reachable and retry in a few seconds.",
             status_code=504,
-            can_retry_with_cookies=False,
-            can_retry_locally=True,
         )
 
     # 5. Geo-blocked, broken, removed, or unsupported URL
@@ -155,10 +141,8 @@ def classify_media_error(raw_error: Exception | str, context: str = "inspect") -
                 "Downlodly could not find a playable public stream at this link. "
                 "The item may be removed, geo-restricted, private, or use an unsupported page format."
             ),
-            hint="Confirm the link opens publicly in a browser, or try a direct .mp4 / .m3u8 media URL.",
+            hint="Confirm the link opens publicly in a browser, or use a direct .mp4 / .m3u8 media URL.",
             status_code=422,
-            can_retry_with_cookies=False,
-            can_retry_locally=True,
         )
 
     action_word = "download" if context == "download" else "inspect"
@@ -168,8 +152,6 @@ def classify_media_error(raw_error: Exception | str, context: str = "inspect") -
         message=(
             "The upstream host declined or failed to return valid stream metadata for this URL."
         ),
-        hint="Double-check the URL, attach temporary session cookies if required, or test with one of the sample streams.",
+        hint="Double-check that the link is complete and publicly accessible.",
         status_code=422,
-        can_retry_with_cookies=True,
-        can_retry_locally=True,
     )

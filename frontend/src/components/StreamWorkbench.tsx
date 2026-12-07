@@ -1,45 +1,55 @@
 "use client";
 
 import {
+  Archive,
   ArrowDownToLine,
-  CheckCircle2,
-  Circle,
+  Ban,
+  Check,
+  ChevronDown,
   Film,
-  FolderTree,
+  FolderOutput,
   Headphones,
-  Radio,
-  Scissors,
-  Sparkles,
-  Subtitles,
-  Tag,
+  RotateCcw,
 } from "lucide-react";
 import { useMemo, useState, type FormEvent, type KeyboardEvent } from "react";
-import { getThumbnailProxyUrl } from "@/lib/api";
+import {
+  getDownloadUrl,
+  getSingleFileUrl,
+  getThumbnailProxyUrl,
+} from "@/lib/api";
 import {
   FOLDER_PRESETS,
+  extractSourceDomain,
   formatBytes,
   formatDuration,
-  previewOrganizedPath,
+  formatSpeed,
 } from "@/lib/formatters";
+import {
+  saveOutputsToLocalDirectory,
+  supportsDirectoryPicker,
+} from "@/lib/fs-save";
 import type {
   ContainerFormat,
   CreateJobRequest,
   JobMode,
+  JobRecord,
+  JobStage,
   MediaFormatOption,
   ProbeResponse,
 } from "@/lib/types";
 
 interface StreamWorkbenchProps {
-  apiBaseUrl: string;
   probe: ProbeResponse | null;
+  activeJob: JobRecord | null;
   isProbing: boolean;
   isSubmitting: boolean;
   submitError: string | null;
-  sessionCookies: string;
   onStartTransfer: (payload: CreateJobRequest) => Promise<void>;
+  onCancelJob: (jobId: string) => Promise<void>;
+  onResetJobView: () => void;
 }
 
-type WorkbenchTab = "video" | "audio" | "clip" | "organize";
+type MediaTab = "video" | "audio";
 
 const VIDEO_CONTAINERS: ReadonlyArray<{ id: ContainerFormat; label: string }> = [
   { id: "mp4", label: "MP4" },
@@ -50,14 +60,14 @@ const VIDEO_CONTAINERS: ReadonlyArray<{ id: ContainerFormat; label: string }> = 
 const AUDIO_FORMATS: ReadonlyArray<{
   id: ContainerFormat;
   label: string;
-  subtitle: string;
+  note: string;
   lossless?: boolean;
 }> = [
-  { id: "mp3", label: "MP3", subtitle: "Universal ID3v2" },
-  { id: "m4a", label: "M4A", subtitle: "Apple AAC container" },
-  { id: "flac", label: "FLAC", subtitle: "Lossless archive", lossless: true },
-  { id: "opus", label: "OPUS", subtitle: "High-efficiency web" },
-  { id: "wav", label: "WAV", subtitle: "Uncompressed PCM", lossless: true },
+  { id: "mp3", label: "MP3", note: "Universal audio" },
+  { id: "m4a", label: "M4A", note: "AAC audio" },
+  { id: "flac", label: "FLAC", note: "Lossless", lossless: true },
+  { id: "opus", label: "OPUS", note: "Compact web audio" },
+  { id: "wav", label: "WAV", note: "Uncompressed PCM", lossless: true },
 ];
 
 const BITRATES: ReadonlyArray<"320k" | "256k" | "192k" | "128k"> = [
@@ -67,34 +77,43 @@ const BITRATES: ReadonlyArray<"320k" | "256k" | "192k" | "128k"> = [
   "128k",
 ];
 
-const CAPABILITY_TILES = [
-  {
-    icon: Radio,
-    title: "HLS & Open Video",
-    description: "Remux .m3u8 manifests and direct streams to MP4, MKV, or WebM.",
-  },
-  {
-    icon: Headphones,
-    title: "Studio Audio Extract",
-    description: "Export MP3, M4A, FLAC, Opus, or WAV up to 320 kbps.",
-  },
-  {
-    icon: Scissors,
-    title: "Time-Range Clipping",
-    description: "Trim exact start and end timestamps directly via FFmpeg.",
-  },
-  {
-    icon: FolderTree,
-    title: "Metadata & Folders",
-    description: "Embed ID3/MP4 artwork and save organized directory trees.",
-  },
-] as const;
+function mapStageLabel(stage: JobStage): string {
+  switch (stage) {
+    case "queued":
+    case "probing":
+      return "Preparing";
+    case "downloading":
+    case "converting":
+    case "tagging":
+    case "packaging":
+      return "Processing";
+    case "completed":
+      return "Ready";
+    case "failed":
+      return "Failed";
+    case "cancelled":
+      return "Cancelled";
+  }
+}
+
+function isJobActive(stage: JobStage): boolean {
+  return (
+    stage === "queued" ||
+    stage === "probing" ||
+    stage === "downloading" ||
+    stage === "converting" ||
+    stage === "tagging" ||
+    stage === "packaging"
+  );
+}
 
 function friendlyCodec(vcodec: string | null, kind: string): string {
-  if (!vcodec) return kind === "hls" ? "HLS stream" : "Video stream";
+  if (!vcodec) return kind === "hls" ? "HLS stream" : "Video";
   const lower = vcodec.toLowerCase();
   if (lower.startsWith("avc") || lower.includes("h264")) return "H.264";
-  if (lower.startsWith("hvc") || lower.startsWith("hev") || lower.includes("hevc")) return "HEVC";
+  if (lower.startsWith("hvc") || lower.startsWith("hev") || lower.includes("hevc")) {
+    return "HEVC";
+  }
   if (lower.startsWith("vp09") || lower === "vp9") return "VP9";
   if (lower.startsWith("av01") || lower.includes("av1")) return "AV1";
   return vcodec.split(".")[0].toUpperCase();
@@ -113,15 +132,16 @@ function formatSizeOrBitrate(fmt: MediaFormatOption): string {
 }
 
 export function StreamWorkbench({
-  apiBaseUrl,
   probe,
+  activeJob,
   isProbing,
   isSubmitting,
   submitError,
-  sessionCookies,
   onStartTransfer,
+  onCancelJob,
+  onResetJobView,
 }: StreamWorkbenchProps) {
-  const [activeTab, setActiveTab] = useState<WorkbenchTab>("video");
+  const [mediaTab, setMediaTab] = useState<MediaTab>("video");
   const [mode, setMode] = useState<JobMode>(
     probe?.source_type === "hls" ? "hls_remux" : "video",
   );
@@ -129,6 +149,8 @@ export function StreamWorkbench({
   const [qualityPreset, setQualityPreset] = useState("best");
   const [selectedFormatId, setSelectedFormatId] = useState<string>("");
   const [audioBitrate, setAudioBitrate] = useState<"320k" | "256k" | "192k" | "128k">("320k");
+
+  const [optionsOpen, setOptionsOpen] = useState(false);
   const [clipStart, setClipStart] = useState("");
   const [clipEnd, setClipEnd] = useState("");
   const [embedMetadata, setEmbedMetadata] = useState(true);
@@ -138,7 +160,6 @@ export function StreamWorkbench({
   const [folderPreset, setFolderPreset] = useState(
     probe && probe.entries.length > 0 ? "by_collection" : "by_creator",
   );
-  const [customTemplate, setCustomTemplate] = useState("{uploader}/{album}/{index} - {title}");
   const [customTitle, setCustomTitle] = useState(probe?.suggested_metadata.title ?? "");
   const [customArtist, setCustomArtist] = useState(probe?.suggested_metadata.artist ?? "");
   const [customAlbum, setCustomAlbum] = useState(probe?.suggested_metadata.album ?? "");
@@ -147,37 +168,12 @@ export function StreamWorkbench({
   const [selectedEntryIds, setSelectedEntryIds] = useState<Set<string>>(
     () => new Set(probe?.entries.map((e) => e.id) ?? []),
   );
+  const [thumbFailed, setThumbFailed] = useState(false);
+  const [folderSaveNote, setFolderSaveNote] = useState<string | null>(null);
 
-  function selectTab(tab: WorkbenchTab) {
-    setActiveTab(tab);
-    if (tab === "video") {
-      setMode(probe?.source_type === "hls" ? "hls_remux" : "video");
-      if (!VIDEO_CONTAINERS.some((c) => c.id === container)) {
-        setContainer("mp4");
-      }
-    } else if (tab === "audio") {
-      setMode("audio");
-      setSelectedFormatId("");
-      if (!AUDIO_FORMATS.some((c) => c.id === container)) {
-        setContainer("mp3");
-      }
-    }
-  }
+  const canPickFolder = supportsDirectoryPicker();
 
-  function handleTabKeyDown(e: KeyboardEvent<HTMLButtonElement>, currentIdx: number) {
-    const order: WorkbenchTab[] = ["video", "audio", "clip", "organize"];
-    if (e.key === "ArrowRight") {
-      e.preventDefault();
-      selectTab(order[(currentIdx + 1) % order.length]);
-    } else if (e.key === "ArrowLeft") {
-      e.preventDefault();
-      selectTab(order[(currentIdx - 1 + order.length) % order.length]);
-    }
-  }
-
-  const effectiveTemplate = folderPreset === "custom" ? customTemplate : folderPreset;
-
-  const videoQualityCards = useMemo(() => {
+  const videoQualityOptions = useMemo(() => {
     if (!probe) return [];
     const candidates = probe.formats.filter((f) => f.kind !== "audio_only");
     const byHeight = new Map<number, MediaFormatOption>();
@@ -196,110 +192,287 @@ export function StreamWorkbench({
     }
     return Array.from(byHeight.values())
       .sort((a, b) => (b.height || 0) - (a.height || 0))
-      .slice(0, 4);
+      .slice(0, 5);
   }, [probe]);
 
-  const previewPath = useMemo(() => {
-    if (!probe) return "";
-    const firstEntry =
-      probe.entries.length > 0
-        ? probe.entries.find((e) => selectedEntryIds.has(e.id)) || probe.entries[0]
-        : null;
-    return previewOrganizedPath(
-      effectiveTemplate,
-      {
-        title: firstEntry ? firstEntry.title : customTitle || probe.title,
-        uploader: customArtist || probe.uploader,
-        artist: customArtist || probe.uploader,
-        album: customAlbum || probe.suggested_metadata.album,
-        year: customYear || probe.suggested_metadata.year,
-        genre: customGenre || probe.suggested_metadata.genre,
-        index: firstEntry ? firstEntry.index : 1,
-      },
-      container,
-    );
-  }, [
-    probe,
-    effectiveTemplate,
-    selectedEntryIds,
-    customTitle,
-    customArtist,
-    customAlbum,
-    customYear,
-    customGenre,
-    container,
-  ]);
+  function switchTab(next: MediaTab) {
+    setMediaTab(next);
+    if (next === "video") {
+      setMode(probe?.source_type === "hls" ? "hls_remux" : "video");
+      if (!VIDEO_CONTAINERS.some((c) => c.id === container)) {
+        setContainer("mp4");
+      }
+    } else {
+      setMode("audio");
+      setSelectedFormatId("");
+      if (!AUDIO_FORMATS.some((c) => c.id === container)) {
+        setContainer("mp3");
+      }
+    }
+  }
 
+  function handleTabKeyDown(e: KeyboardEvent<HTMLButtonElement>) {
+    if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+      e.preventDefault();
+      switchTab(mediaTab === "video" ? "audio" : "video");
+    }
+  }
+
+  async function handleSaveToFolder(job: JobRecord) {
+    try {
+      setFolderSaveNote("Selecting folder...");
+      const count = await saveOutputsToLocalDirectory(
+        job.job_id,
+        job.outputs,
+        (idx, total, name) => {
+          setFolderSaveNote(`Writing ${idx}/${total}: ${name}`);
+        },
+      );
+      setFolderSaveNote(`Saved ${count} file(s) to selected folder.`);
+    } catch (err) {
+      if (err instanceof Error && err.name === "AbortError") {
+        setFolderSaveNote(null);
+        return;
+      }
+      setFolderSaveNote(
+        err instanceof Error ? err.message : "Could not write to folder.",
+      );
+    }
+  }
+
+  // Skeleton state while probing
   if (isProbing) {
     return (
-      <section className="studio-panel p-6" aria-busy="true" aria-label="Inspecting media stream">
-        <div className="flex flex-col sm:flex-row gap-5">
-          <div className="studio-skeleton w-full sm:w-56 aspect-video shrink-0" />
-          <div className="flex-1 space-y-3">
-            <div className="studio-skeleton h-5 w-36" />
-            <div className="studio-skeleton h-7 w-4/5" />
-            <div className="studio-skeleton h-4 w-2/3" />
+      <section
+        aria-busy="true"
+        aria-label="Inspecting media stream"
+        className="dl-reveal bg-white border border-[#e2e8f0] rounded-2xl p-6 space-y-5 shadow-[0_1px_3px_rgba(15,23,42,0.04)]"
+      >
+        <div className="flex flex-col sm:flex-row gap-4">
+          <div className="w-full sm:w-44 aspect-video rounded-lg bg-[#f1f5f9] animate-pulse shrink-0" />
+          <div className="flex-1 space-y-2.5 pt-1">
+            <div className="h-5 w-4/5 rounded bg-[#f1f5f9] animate-pulse" />
+            <div className="h-4 w-1/2 rounded bg-[#f1f5f9] animate-pulse" />
           </div>
         </div>
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mt-6">
-          <div className="studio-skeleton h-20 w-full" />
-          <div className="studio-skeleton h-20 w-full" />
+        <div className="space-y-2.5">
+          <div className="h-11 w-full rounded-xl bg-[#f1f5f9] animate-pulse" />
+          <div className="h-11 w-full rounded-xl bg-[#f1f5f9] animate-pulse" />
         </div>
       </section>
     );
   }
 
-  if (!probe) {
+  // Processing / Ready state
+  if (activeJob) {
+    const running = isJobActive(activeJob.status);
+    const completed = activeJob.status === "completed";
+    const failed = activeJob.status === "failed";
+    const stageText = mapStageLabel(activeJob.status);
+    const scale = Math.max(0, Math.min(1, activeJob.percent / 100));
+    const speedLabel = formatSpeed(activeJob.speed_bps);
+
+    const fillColor = completed
+      ? "#15803d"
+      : failed
+        ? "#b91c1c"
+        : "#2563eb";
+
+    const badgeClasses = completed
+      ? "bg-[#f0fdf4] text-[#15803d] border-[#bbf7d0]"
+      : failed
+        ? "bg-[#fef2f2] text-[#b91c1c] border-[#fecaca]"
+        : activeJob.status === "cancelled"
+          ? "bg-[#f8fafc] text-[#475569] border-[#e2e8f0]"
+          : "bg-[#eff6ff] text-[#1d4ed8] border-[#bfdbfe]";
+
     return (
-      <section className="studio-panel p-6 sm:p-7" aria-labelledby="workbench-empty-heading">
-        <div className="flex flex-wrap items-center justify-between gap-2 mb-5">
-          <div>
-            <h2 id="workbench-empty-heading" className="text-lg font-bold">
-              Media Workbench
-            </h2>
-            <p className="text-sm mt-1" style={{ color: "var(--color-muted)" }}>
-              Inspect any public stream above to configure format presets, clip ranges, and folder templates.
-            </p>
-          </div>
-          <span className="studio-chip">Ready for URL</span>
-        </div>
+      <section
+        aria-live="polite"
+        aria-labelledby="active-job-title"
+        className="dl-reveal bg-white border border-[#e2e8f0] rounded-2xl shadow-[0_1px_3px_rgba(15,23,42,0.04)] overflow-hidden"
+      >
+        <div className="p-5 sm:p-6 space-y-5">
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0 space-y-1">
+              <h2
+                id="active-job-title"
+                className="text-base sm:text-lg font-semibold text-[#0f172a] break-words"
+              >
+                {activeJob.title}
+              </h2>
+              <p className="text-xs text-[#64748b] font-mono tabular-nums">
+                {activeJob.container.toUpperCase()}
+                {activeJob.total_items > 1
+                  ? ` · ${activeJob.current_item_index}/${activeJob.total_items} items`
+                  : ""}
+                {running && speedLabel ? ` · ${speedLabel}` : ""}
+                {completed && activeJob.outputs[0]
+                  ? ` · ${formatBytes(activeJob.outputs[0].size_bytes)}`
+                  : ""}
+              </p>
+            </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          {CAPABILITY_TILES.map((item) => {
-            const Icon = item.icon;
-            return (
-              <div key={item.title} className="studio-well flex items-start gap-3.5">
-                <span
-                  className="p-2 rounded-lg shrink-0"
-                  style={{
-                    background: "var(--color-paper-2)",
-                    border: "1px solid var(--color-rule)",
-                    color: "var(--color-accent-text)",
-                  }}
-                  aria-hidden="true"
+            <span
+              className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium border shrink-0 ${badgeClasses}`}
+            >
+              {stageText}
+            </span>
+          </div>
+
+          <div className="space-y-2">
+            <div
+              className="w-full h-2 rounded-full bg-[#e2e8f0] overflow-hidden"
+              role="progressbar"
+              aria-valuenow={Math.round(activeJob.percent)}
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-label="Download progress"
+            >
+              <div
+                className="dl-progress-fill"
+                style={{
+                  transform: `scaleX(${scale})`,
+                  backgroundColor: fillColor,
+                }}
+              />
+            </div>
+
+            <div className="flex items-center justify-between text-xs text-[#64748b] font-mono tabular-nums">
+              <span>{stageText}</span>
+              <span>
+                {Math.round(activeJob.percent)}%
+                {activeJob.total_bytes
+                  ? ` · ${formatBytes(activeJob.downloaded_bytes)} / ${formatBytes(activeJob.total_bytes)}`
+                  : ""}
+              </span>
+            </div>
+          </div>
+
+          {failed ? (
+            <div
+              role="alert"
+              className="rounded-xl border border-[#fecaca] bg-[#fef2f2] px-4 py-3 text-sm text-[#334155]"
+            >
+              {activeJob.error_detail?.message ||
+                activeJob.error ||
+                "Could not process this media stream."}
+            </div>
+          ) : null}
+
+          {completed && activeJob.outputs.length > 0 ? (
+            <div className="space-y-3 pt-1">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <a
+                  href={getDownloadUrl(
+                    activeJob.job_id,
+                    activeJob.outputs.length > 1,
+                  )}
+                  download
+                  className="inline-flex items-center justify-center gap-2 min-h-[42px] px-5 rounded-xl bg-[#2563eb] hover:bg-[#1d4ed8] text-white text-sm font-semibold transition-colors duration-150 no-underline flex-1 sm:flex-initial"
                 >
-                  <Icon size={18} />
-                </span>
-                <div className="space-y-1 min-w-0">
-                  <h3 className="text-sm font-semibold">{item.title}</h3>
-                  <p className="text-xs leading-relaxed" style={{ color: "var(--color-muted)" }}>
-                    {item.description}
-                  </p>
-                </div>
+                  {activeJob.outputs.length > 1 ? (
+                    <Archive size={16} aria-hidden="true" />
+                  ) : (
+                    <ArrowDownToLine size={16} aria-hidden="true" />
+                  )}
+                  <span>
+                    {activeJob.outputs.length > 1
+                      ? `Save File (${formatBytes(activeJob.zip_size_bytes)})`
+                      : "Save File"}
+                  </span>
+                </a>
+
+                {canPickFolder && activeJob.outputs.length > 1 ? (
+                  <button
+                    type="button"
+                    onClick={() => void handleSaveToFolder(activeJob)}
+                    className="inline-flex items-center justify-center gap-2 min-h-[42px] px-4 rounded-xl bg-white border border-[#e2e8f0] hover:bg-[#f8fafc] text-sm font-medium text-[#0f172a] transition-colors duration-150 cursor-pointer"
+                  >
+                    <FolderOutput size={16} aria-hidden="true" />
+                    <span>Save Folder</span>
+                  </button>
+                ) : null}
+
+                {probe ? (
+                  <button
+                    type="button"
+                    onClick={onResetJobView}
+                    className="inline-flex items-center justify-center gap-1.5 min-h-[42px] px-4 rounded-xl text-sm font-medium text-[#475569] hover:text-[#0f172a] hover:bg-[#f8fafc] transition-colors duration-150 cursor-pointer"
+                  >
+                    <RotateCcw size={15} aria-hidden="true" />
+                    <span>Formats</span>
+                  </button>
+                ) : null}
               </div>
-            );
-          })}
+
+              {folderSaveNote ? (
+                <p className="text-xs font-mono text-[#15803d]">
+                  {folderSaveNote}
+                </p>
+              ) : null}
+
+              {activeJob.outputs.length > 1 ? (
+                <ul className="divide-y divide-[#e2e8f0] border-t border-[#e2e8f0] pt-1">
+                  {activeJob.outputs.map((out) => (
+                    <li
+                      key={out.relative_path}
+                      className="flex items-center justify-between gap-3 py-2 text-xs"
+                    >
+                      <span className="font-mono text-[#334155] truncate">
+                        {out.relative_path}
+                      </span>
+                      <a
+                        href={getSingleFileUrl(activeJob.job_id, out.relative_path)}
+                        download={out.filename}
+                        className="font-mono text-[#2563eb] hover:underline shrink-0 tabular-nums"
+                      >
+                        {formatBytes(out.size_bytes)}
+                      </a>
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+            </div>
+          ) : (
+            <div className="flex items-center justify-end gap-2">
+              {running ? (
+                <button
+                  type="button"
+                  onClick={() => void onCancelJob(activeJob.job_id)}
+                  className="inline-flex items-center gap-1.5 min-h-[36px] px-3.5 rounded-lg border border-[#e2e8f0] bg-white hover:bg-[#f8fafc] text-xs font-medium text-[#334155] transition-colors duration-150 cursor-pointer"
+                >
+                  <Ban size={14} aria-hidden="true" />
+                  <span>Cancel</span>
+                </button>
+              ) : probe ? (
+                <button
+                  type="button"
+                  onClick={onResetJobView}
+                  className="inline-flex items-center gap-1.5 min-h-[36px] px-3.5 rounded-lg border border-[#e2e8f0] bg-white hover:bg-[#f8fafc] text-xs font-medium text-[#0f172a] transition-colors duration-150 cursor-pointer"
+                >
+                  <RotateCcw size={14} aria-hidden="true" />
+                  <span>Back to options</span>
+                </button>
+              ) : null}
+            </div>
+          )}
         </div>
       </section>
     );
   }
 
-  const selectableFormats = probe.formats.filter((f) =>
-    mode === "audio" ? f.kind === "audio_only" : f.kind !== "audio_only",
-  );
-  const selectedPlaylistItems = probe.entries.filter((e) => selectedEntryIds.has(e.id));
+  // Progressive disclosure: render nothing until a URL is inspected
+  if (!probe) {
+    return null;
+  }
+
   const isPlaylist = probe.entries.length > 0;
+  const selectedPlaylistItems = probe.entries.filter((e) =>
+    selectedEntryIds.has(e.id),
+  );
   const activeAudioSpec = AUDIO_FORMATS.find((f) => f.id === container);
+  const sourceDomain = extractSourceDomain(probe.webpage_url || probe.url);
 
   async function handleSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -325,9 +498,8 @@ export function StreamWorkbench({
       embed_subtitles: embedSubtitles,
       clip_start: clipStart.trim() || undefined,
       clip_end: clipEnd.trim() || undefined,
-      cookies_txt: sessionCookies.trim() ? sessionCookies : undefined,
       organization: {
-        folder_template: effectiveTemplate,
+        folder_template: folderPreset,
         custom_title: isPlaylist ? undefined : customTitle.trim() || undefined,
         custom_artist: customArtist.trim() || undefined,
         custom_album: customAlbum.trim() || undefined,
@@ -338,518 +510,524 @@ export function StreamWorkbench({
     await onStartTransfer(payload);
   }
 
+  const summaryLabel =
+    mediaTab === "audio"
+      ? `${container.toUpperCase()}${activeAudioSpec?.lossless ? " · Lossless" : ` · ${audioBitrate}`}`
+      : `${container.toUpperCase()} · ${selectedFormatId ? qualityPreset : "Best available"}`;
+
   return (
-    <section className="studio-panel overflow-hidden" aria-labelledby="workbench-title">
-      <div className="studio-panel-header">
-        <div className="flex flex-col sm:flex-row gap-5 items-start">
-          <div
-            className="relative w-full sm:w-56 aspect-video rounded-lg overflow-hidden shrink-0 flex items-center justify-center"
-            style={{
-              background: "var(--color-well)",
-              border: "1px solid var(--color-rule)",
-            }}
-          >
-            {probe.thumbnail_url ? (
+    <section
+      aria-labelledby="workbench-title"
+      className="dl-reveal bg-white border border-[#e2e8f0] rounded-2xl shadow-[0_1px_3px_rgba(15,23,42,0.04)] overflow-hidden"
+    >
+      {/* Media Header */}
+      <div className="p-5 sm:p-6 border-b border-[#e2e8f0]">
+        <div className="flex flex-col sm:flex-row gap-4 items-start">
+          <div className="relative w-full sm:w-44 aspect-video rounded-lg overflow-hidden bg-[#f8fafc] border border-[#e2e8f0] shrink-0 flex items-center justify-center">
+            {probe.thumbnail_url && !thumbFailed ? (
               // eslint-disable-next-line @next/next/no-img-element
               <img
-                src={getThumbnailProxyUrl(apiBaseUrl, probe.thumbnail_url)}
+                src={getThumbnailProxyUrl(probe.thumbnail_url)}
                 alt={probe.title}
+                onError={() => setThumbFailed(true)}
                 className="w-full h-full object-cover"
               />
             ) : (
-              <Film size={28} aria-hidden="true" style={{ color: "var(--color-muted)" }} />
+              <Film size={24} aria-hidden="true" className="text-[#94a3b8]" />
             )}
 
             {probe.duration_seconds ? (
-              <span
-                className="studio-mono absolute bottom-2 right-2 px-2 py-0.5 rounded text-[11px] font-medium"
-                style={{
-                  background: "color-mix(in oklab, var(--color-well) 90%, transparent)",
-                  border: "1px solid var(--color-rule)",
-                  color: "var(--color-ink)",
-                }}
-              >
+              <span className="tabular-nums font-mono absolute bottom-1.5 right-1.5 px-1.5 py-0.5 rounded bg-[#0f172a]/85 text-white text-[11px] font-medium">
                 {formatDuration(probe.duration_seconds)}
               </span>
             ) : null}
           </div>
 
-          <div className="flex-1 min-w-0 space-y-2">
-            <div className="flex flex-wrap items-center gap-2 text-xs">
-              <span
-                className="studio-mono px-2.5 py-0.5 rounded-full font-medium"
-                style={{
-                  background: "var(--color-success-soft)",
-                  border: "1px solid var(--color-success-border)",
-                  color: "var(--color-success)",
-                }}
-              >
-                {probe.source_type === "hls"
-                  ? "HLS .m3u8"
-                  : probe.source_type === "playlist"
-                    ? `Playlist (${probe.entries.length})`
-                    : "Direct video"}
-              </span>
-              <span className="studio-mono" style={{ color: "var(--color-muted)" }}>
-                {probe.uploader === "Generic"
-                  ? (() => {
-                      try {
-                        return new URL(probe.url).hostname;
-                      } catch {
-                        return "Open Stream";
-                      }
-                    })()
-                  : probe.uploader}
-              </span>
-              {probe.extractor &&
-              probe.extractor.toLowerCase() !== "generic" &&
-              probe.extractor.toLowerCase() !== probe.uploader.toLowerCase() ? (
-                <span className="studio-mono" style={{ color: "var(--color-muted-2)" }}>
-                  {probe.extractor}
-                </span>
-              ) : null}
-            </div>
-
+          <div className="flex-1 min-w-0 space-y-1.5">
             <h2
               id="workbench-title"
-              className="text-lg sm:text-2xl font-bold break-words"
-              style={{ color: "var(--color-ink)" }}
+              className="text-base sm:text-lg font-semibold text-[#0f172a] leading-snug break-words"
             >
               {probe.title}
             </h2>
-
-            <div
-              className="flex flex-wrap items-center gap-4 pt-0.5 text-xs studio-mono"
-              style={{ color: "var(--color-muted)" }}
-            >
-              <span className="inline-flex items-center gap-1.5">
-                <Film size={14} aria-hidden="true" style={{ color: "var(--color-accent)" }} />
-                <span>{probe.formats.length} stream(s) detected</span>
-              </span>
-              {probe.has_subtitles ? (
-                <span className="inline-flex items-center gap-1.5">
-                  <Subtitles size={14} aria-hidden="true" style={{ color: "var(--color-accent)" }} />
-                  <span>Subtitles available</span>
-                </span>
+            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-[#64748b]">
+              <span>{sourceDomain}</span>
+              {probe.duration_seconds ? (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="font-mono tabular-nums">
+                    {formatDuration(probe.duration_seconds)}
+                  </span>
+                </>
               ) : null}
-              <span className="inline-flex items-center gap-1.5">
-                <CheckCircle2 size={14} aria-hidden="true" style={{ color: "var(--color-success)" }} />
-                <span>{probe.is_live ? "Live feed" : "Non-DRM stream"}</span>
-              </span>
+              {probe.source_type === "hls" ? (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span>HLS</span>
+                </>
+              ) : isPlaylist ? (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span>{probe.entries.length} items</span>
+                </>
+              ) : null}
             </div>
           </div>
         </div>
       </div>
 
       <form onSubmit={handleSubmit}>
+        {/* Playlist items (when present) */}
         {isPlaylist ? (
-          <div
-            className="p-5 sm:p-6 space-y-3"
-            style={{ borderBottom: "1px solid var(--color-rule-2)" }}
-          >
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-sm font-semibold">
-                Playlist items ({selectedPlaylistItems.length} of {probe.entries.length} selected)
+          <div className="px-5 sm:px-6 py-4 border-b border-[#e2e8f0] space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-medium text-[#334155]">
+                {selectedPlaylistItems.length} of {probe.entries.length} selected
               </span>
-              <div className="flex gap-2">
+              <div className="flex items-center gap-2 text-xs">
                 <button
                   type="button"
-                  className="studio-btn studio-btn-sm"
-                  onClick={() => setSelectedEntryIds(new Set(probe.entries.map((e) => e.id)))}
+                  onClick={() =>
+                    setSelectedEntryIds(new Set(probe.entries.map((e) => e.id)))
+                  }
+                  className="text-[#2563eb] hover:underline cursor-pointer"
                 >
                   Select all
                 </button>
+                <span className="text-[#cbd5e1]" aria-hidden="true">
+                  /
+                </span>
                 <button
                   type="button"
-                  className="studio-btn studio-btn-sm"
                   onClick={() => setSelectedEntryIds(new Set())}
+                  className="text-[#475569] hover:text-[#0f172a] hover:underline cursor-pointer"
                 >
                   Clear
                 </button>
               </div>
             </div>
 
-            <div
-              className="max-h-52 overflow-y-auto rounded-lg"
-              style={{
-                background: "var(--color-well)",
-                border: "1px solid var(--color-rule)",
-              }}
-            >
-              <table className="studio-table text-sm">
-                <thead>
-                  <tr>
-                    <th className="w-10">Pick</th>
-                    <th className="w-12">#</th>
-                    <th>Title</th>
-                    <th className="text-right">Length</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {probe.entries.map((entry) => {
-                    const checked = selectedEntryIds.has(entry.id);
-                    return (
-                      <tr key={entry.id}>
-                        <td>
-                          <input
-                            type="checkbox"
-                            aria-label={`Select ${entry.title}`}
-                            checked={checked}
-                            onChange={() => {
-                              setSelectedEntryIds((prev) => {
-                                const next = new Set(prev);
-                                if (next.has(entry.id)) next.delete(entry.id);
-                                else next.add(entry.id);
-                                return next;
-                              });
-                            }}
-                            style={{ accentColor: "var(--color-accent)" }}
-                          />
-                        </td>
-                        <td className="studio-mono text-xs" style={{ color: "var(--color-muted)" }}>
-                          {String(entry.index).padStart(2, "0")}
-                        </td>
-                        <td className="max-w-[260px] truncate">{entry.title}</td>
-                        <td
-                          className="text-right studio-mono text-xs"
-                          style={{ color: "var(--color-muted)" }}
-                        >
-                          {formatDuration(entry.duration_seconds)}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
+            <div className="max-h-44 overflow-y-auto divide-y divide-[#e2e8f0] border border-[#e2e8f0] rounded-xl">
+              {probe.entries.map((entry) => {
+                const checked = selectedEntryIds.has(entry.id);
+                return (
+                  <label
+                    key={entry.id}
+                    className="flex items-center justify-between gap-3 px-3 py-2 text-sm hover:bg-[#f8fafc] cursor-pointer"
+                  >
+                    <span className="flex items-center gap-2.5 min-w-0">
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => {
+                          setSelectedEntryIds((prev) => {
+                            const next = new Set(prev);
+                            if (next.has(entry.id)) next.delete(entry.id);
+                            else next.add(entry.id);
+                            return next;
+                          });
+                        }}
+                        className="accent-[#2563eb] shrink-0"
+                      />
+                      <span className="font-mono text-xs text-[#64748b] tabular-nums shrink-0">
+                        {String(entry.index).padStart(2, "0")}
+                      </span>
+                      <span className="text-[#0f172a] truncate">{entry.title}</span>
+                    </span>
+                    <span className="font-mono text-xs text-[#64748b] tabular-nums shrink-0">
+                      {formatDuration(entry.duration_seconds)}
+                    </span>
+                  </label>
+                );
+              })}
             </div>
           </div>
         ) : null}
 
-        <div className="studio-tab-bar" role="tablist" aria-label="Workbench configuration tabs">
-          {(
-            [
-              { id: "video", label: "Video", icon: Film },
-              { id: "audio", label: "Audio Only", icon: Headphones },
-              { id: "clip", label: "Clip Range", icon: Scissors },
-              { id: "organize", label: "Organize & Tags", icon: Tag },
-            ] as const
-          ).map((tab, idx) => {
-            const Icon = tab.icon;
-            const selected = activeTab === tab.id;
-            return (
+        <div className="p-5 sm:p-6 space-y-5">
+          {/* Segmented Control: Video | Audio */}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div
+              role="tablist"
+              aria-label="Output mode"
+              className="inline-grid grid-cols-2 p-1 rounded-xl bg-[#f8fafc] border border-[#e2e8f0]"
+            >
               <button
-                key={tab.id}
-                id={`tab-${tab.id}`}
+                id="tab-video"
                 type="button"
                 role="tab"
-                aria-selected={selected}
-                aria-controls={`panel-${tab.id}`}
-                className="studio-tab"
-                onClick={() => selectTab(tab.id)}
-                onKeyDown={(e) => handleTabKeyDown(e, idx)}
+                aria-selected={mediaTab === "video"}
+                onClick={() => switchTab("video")}
+                onKeyDown={handleTabKeyDown}
+                className={`inline-flex items-center justify-center gap-1.5 min-h-[34px] px-4 rounded-lg text-sm font-medium transition-[background-color,color,box-shadow] duration-150 cursor-pointer ${
+                  mediaTab === "video"
+                    ? "bg-white text-[#0f172a] shadow-xs"
+                    : "text-[#475569] hover:text-[#0f172a]"
+                }`}
               >
-                <Icon
-                  size={16}
-                  aria-hidden="true"
-                  style={selected ? { color: "var(--color-accent)" } : undefined}
-                />
-                <span>{tab.label}</span>
+                <Film size={15} aria-hidden="true" />
+                <span>Video</span>
               </button>
-            );
-          })}
-        </div>
-
-        <div className="p-5 sm:p-6 space-y-5">
-          {activeTab === "video" ? (
-            <div id="panel-video" role="tabpanel" aria-labelledby="tab-video" className="space-y-5">
-              <div className="space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h3 className="text-sm font-semibold">Quality & stream preset</h3>
-                  <span className="studio-mono text-xs" style={{ color: "var(--color-muted)" }}>
-                    {mode === "audio" ? "Video mode inactive" : `${probe.formats.length} stream(s)`}
-                  </span>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <button
-                    type="button"
-                    className="studio-option-tile"
-                    aria-pressed={!selectedFormatId && qualityPreset === "best"}
-                    onClick={() => {
-                      setSelectedFormatId("");
-                      setQualityPreset("best");
-                    }}
-                  >
-                    <div className="space-y-1 min-w-0">
-                      <div className="flex items-center gap-2 whitespace-nowrap">
-                        <span className="font-bold text-sm">Best Available</span>
-                        <span
-                          className="studio-mono px-2 py-0.5 rounded text-[10px] font-semibold"
-                          style={{
-                            background: "var(--color-accent-soft)",
-                            color: "var(--color-accent-text)",
-                          }}
-                        >
-                          Recommended
-                        </span>
-                      </div>
-                      <p className="studio-mono text-xs truncate" style={{ color: "var(--color-muted)" }}>
-                        Auto video + audio
-                      </p>
-                    </div>
-                    {!selectedFormatId && qualityPreset === "best" ? (
-                      <CheckCircle2 size={18} aria-hidden="true" style={{ color: "var(--color-accent)" }} className="shrink-0" />
-                    ) : (
-                      <Circle size={18} aria-hidden="true" style={{ color: "var(--color-muted-2)" }} className="shrink-0" />
-                    )}
-                  </button>
-
-                  {videoQualityCards.map((fmt) => {
-                    const selected = selectedFormatId === fmt.format_id;
-                    const resLabel = fmt.height ? `${fmt.height}p` : fmt.resolution || "Video";
-                    return (
-                      <button
-                        key={fmt.format_id}
-                        type="button"
-                        className="studio-option-tile"
-                        aria-pressed={selected}
-                        onClick={() => {
-                          setSelectedFormatId(fmt.format_id);
-                          if (fmt.height && [2160, 1440, 1080, 720, 480].includes(fmt.height)) {
-                            setQualityPreset(`${fmt.height}p`);
-                          }
-                        }}
-                      >
-                        <div className="space-y-1 min-w-0">
-                          <div className="flex items-center gap-2">
-                            <span className="font-bold text-sm">{resLabel}</span>
-                            {fmt.fps && fmt.fps > 30 ? (
-                              <span className="studio-mono text-xs" style={{ color: "var(--color-muted)" }}>
-                                {Math.round(fmt.fps)} fps
-                              </span>
-                            ) : null}
-                          </div>
-                          <p className="studio-mono text-xs truncate" style={{ color: "var(--color-muted)" }}>
-                            {friendlyCodec(fmt.vcodec, fmt.kind)} / {formatSizeOrBitrate(fmt)}
-                          </p>
-                        </div>
-                        {selected ? (
-                          <CheckCircle2 size={18} aria-hidden="true" style={{ color: "var(--color-accent)" }} className="shrink-0" />
-                        ) : (
-                          <Circle size={18} aria-hidden="true" style={{ color: "var(--color-muted-2)" }} className="shrink-0" />
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div
-                className="pt-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-                style={{ borderTop: "1px solid var(--color-rule-2)" }}
+              <button
+                id="tab-audio"
+                type="button"
+                role="tab"
+                aria-selected={mediaTab === "audio"}
+                onClick={() => switchTab("audio")}
+                onKeyDown={handleTabKeyDown}
+                className={`inline-flex items-center justify-center gap-1.5 min-h-[34px] px-4 rounded-lg text-sm font-medium transition-[background-color,color,box-shadow] duration-150 cursor-pointer ${
+                  mediaTab === "audio"
+                    ? "bg-white text-[#0f172a] shadow-xs"
+                    : "text-[#475569] hover:text-[#0f172a]"
+                }`}
               >
-                <div>
-                  <span className="text-sm font-semibold block">Output container</span>
-                  <span className="text-xs" style={{ color: "var(--color-muted)" }}>
-                    Remuxes losslessly when compatible
-                  </span>
-                </div>
-                <div className="flex items-center gap-2" role="group" aria-label="Video container">
-                  {VIDEO_CONTAINERS.map((item) => (
+                <Headphones size={15} aria-hidden="true" />
+                <span>Audio</span>
+              </button>
+            </div>
+
+            {mediaTab === "video" ? (
+              <div className="flex items-center gap-1.5" role="group" aria-label="Video container">
+                {VIDEO_CONTAINERS.map((item) => {
+                  const selected = container === item.id;
+                  return (
                     <button
                       key={item.id}
                       type="button"
-                      className="studio-container-pill"
-                      aria-pressed={container === item.id}
+                      aria-pressed={selected}
                       onClick={() => setContainer(item.id)}
+                      className={`min-h-[34px] px-3 rounded-lg text-xs font-mono font-medium border transition-colors duration-150 cursor-pointer ${
+                        selected
+                          ? "bg-[#eff6ff] border-[#2563eb] text-[#1d4ed8]"
+                          : "bg-white border-[#e2e8f0] text-[#475569] hover:bg-[#f8fafc] hover:text-[#0f172a]"
+                      }`}
                     >
                       {item.label}
                     </button>
-                  ))}
-                </div>
+                  );
+                })}
               </div>
-
-              {selectableFormats.length > 0 ? (
-                <details className="pt-1">
-                  <summary className="cursor-pointer text-xs studio-mono" style={{ color: "var(--color-muted)" }}>
-                    Advanced stream ID override ({selectableFormats.length} tracks)
-                  </summary>
-                  <div className="mt-2.5 grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div>
-                      <label htmlFor="format-id-select" className="studio-label">
-                        Exact stream track
-                      </label>
-                      <select
-                        id="format-id-select"
-                        className="studio-select studio-mono"
-                        value={selectedFormatId}
-                        onChange={(e) => setSelectedFormatId(e.target.value)}
-                      >
-                        <option value="">Auto match ({qualityPreset})</option>
-                        {selectableFormats.map((fmt) => (
-                          <option key={fmt.format_id} value={fmt.format_id}>
-                            {fmt.label} ({fmt.format_id})
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    <div>
-                      <label htmlFor="quality-select" className="studio-label">
-                        Resolution ceiling
-                      </label>
-                      <select
-                        id="quality-select"
-                        className="studio-select studio-mono"
-                        value={qualityPreset}
-                        onChange={(e) => setQualityPreset(e.target.value)}
-                        disabled={Boolean(selectedFormatId)}
-                      >
-                        <option value="best">Best available</option>
-                        <option value="2160p">2160p (4K)</option>
-                        <option value="1440p">1440p</option>
-                        <option value="1080p">1080p</option>
-                        <option value="720p">720p</option>
-                        <option value="480p">480p</option>
-                      </select>
-                    </div>
-                  </div>
-                </details>
-              ) : null}
-            </div>
-          ) : null}
-
-          {activeTab === "audio" ? (
-            <div id="panel-audio" role="tabpanel" aria-labelledby="tab-audio" className="space-y-5">
-              <div className="space-y-3">
-                <h3 className="text-sm font-semibold">Audio container</h3>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                  {AUDIO_FORMATS.map((fmt) => {
-                    const selected = container === fmt.id;
-                    return (
-                      <button
-                        key={fmt.id}
-                        type="button"
-                        className="studio-option-tile"
-                        aria-pressed={selected}
-                        onClick={() => setContainer(fmt.id)}
-                      >
-                        <div className="space-y-0.5">
-                          <span className="font-bold text-sm block">{fmt.label}</span>
-                          <span className="studio-mono text-xs" style={{ color: "var(--color-muted)" }}>
-                            {fmt.subtitle}
-                          </span>
-                        </div>
-                        {selected ? (
-                          <CheckCircle2 size={16} aria-hidden="true" style={{ color: "var(--color-accent)" }} />
-                        ) : (
-                          <Circle size={16} aria-hidden="true" style={{ color: "var(--color-muted-2)" }} />
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div
-                className="pt-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-                style={{ borderTop: "1px solid var(--color-rule-2)" }}
-              >
-                <div>
-                  <span className="text-sm font-semibold block">Target bitrate</span>
-                  <span className="text-xs" style={{ color: "var(--color-muted)" }}>
-                    {activeAudioSpec?.lossless
-                      ? "Lossless containers ignore bitrate compression"
-                      : "Higher kbps preserves crisp high-frequency detail"}
-                  </span>
-                </div>
-                <div className="flex flex-wrap gap-2" role="group" aria-label="Audio bitrate">
-                  {BITRATES.map((rate) => (
+            ) : (
+              <div className="flex items-center gap-1.5" role="group" aria-label="Audio bitrate">
+                {BITRATES.map((rate) => {
+                  const selected = audioBitrate === rate;
+                  return (
                     <button
                       key={rate}
                       type="button"
                       disabled={Boolean(activeAudioSpec?.lossless)}
-                      className="studio-container-pill"
-                      aria-pressed={audioBitrate === rate}
+                      aria-pressed={selected}
                       onClick={() => setAudioBitrate(rate)}
+                      className={`min-h-[34px] px-2.5 rounded-lg text-xs font-mono font-medium border transition-colors duration-150 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+                        selected && !activeAudioSpec?.lossless
+                          ? "bg-[#eff6ff] border-[#2563eb] text-[#1d4ed8]"
+                          : "bg-white border-[#e2e8f0] text-[#475569] hover:bg-[#f8fafc] hover:text-[#0f172a]"
+                      }`}
                     >
                       {rate}
                     </button>
-                  ))}
-                </div>
+                  );
+                })}
               </div>
-            </div>
-          ) : null}
+            )}
+          </div>
 
-          {activeTab === "clip" ? (
-            <div id="panel-clip" role="tabpanel" aria-labelledby="tab-clip" className="space-y-5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h3 className="text-sm font-semibold">Optional time-range clip & captions</h3>
-                {probe.duration_seconds ? (
-                  <span className="studio-mono text-xs" style={{ color: "var(--color-muted)" }}>
-                    Full length: {formatDuration(probe.duration_seconds)}
+          {/* Selectable Quality / Format List */}
+          {mediaTab === "video" ? (
+            <div
+              role="tabpanel"
+              aria-labelledby="tab-video"
+              className="divide-y divide-[#e2e8f0] border border-[#e2e8f0] rounded-xl overflow-hidden"
+            >
+              <button
+                type="button"
+                aria-pressed={!selectedFormatId && qualityPreset === "best"}
+                onClick={() => {
+                  setSelectedFormatId("");
+                  setQualityPreset("best");
+                }}
+                className={`w-full flex items-center justify-between gap-3 px-4 py-3 text-left transition-colors duration-150 cursor-pointer ${
+                  !selectedFormatId && qualityPreset === "best"
+                    ? "bg-[#eff6ff]"
+                    : "bg-white hover:bg-[#f8fafc]"
+                }`}
+              >
+                <div className="min-w-0">
+                  <span className="text-sm font-semibold text-[#0f172a] block">
+                    Best Available
                   </span>
+                  <span className="text-xs text-[#475569]">
+                    Highest matching video and audio stream
+                  </span>
+                </div>
+                <span
+                  className={`w-5 h-5 rounded-full flex items-center justify-center border shrink-0 ${
+                    !selectedFormatId && qualityPreset === "best"
+                      ? "bg-[#2563eb] border-[#2563eb] text-white"
+                      : "border-[#cbd5e1] bg-white"
+                  }`}
+                >
+                  {!selectedFormatId && qualityPreset === "best" ? (
+                    <Check size={12} aria-hidden="true" />
+                  ) : null}
+                </span>
+              </button>
+
+              {videoQualityOptions.map((fmt) => {
+                const selected = selectedFormatId === fmt.format_id;
+                const resLabel = fmt.height
+                  ? `${fmt.height}p`
+                  : fmt.resolution || "Video";
+                return (
+                  <button
+                    key={fmt.format_id}
+                    type="button"
+                    aria-pressed={selected}
+                    onClick={() => {
+                      setSelectedFormatId(fmt.format_id);
+                      if (
+                        fmt.height &&
+                        [2160, 1440, 1080, 720, 480].includes(fmt.height)
+                      ) {
+                        setQualityPreset(`${fmt.height}p`);
+                      }
+                    }}
+                    className={`w-full flex items-center justify-between gap-3 px-4 py-3 text-left transition-colors duration-150 cursor-pointer ${
+                      selected ? "bg-[#eff6ff]" : "bg-white hover:bg-[#f8fafc]"
+                    }`}
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <span className="text-sm font-semibold text-[#0f172a] tabular-nums">
+                        {resLabel}
+                        {fmt.fps && fmt.fps > 30 ? ` ${Math.round(fmt.fps)}fps` : ""}
+                      </span>
+                      <span className="text-xs font-mono text-[#475569] truncate tabular-nums">
+                        {friendlyCodec(fmt.vcodec, fmt.kind)} · {formatSizeOrBitrate(fmt)}
+                      </span>
+                    </div>
+                    <span
+                      className={`w-5 h-5 rounded-full flex items-center justify-center border shrink-0 ${
+                        selected
+                          ? "bg-[#2563eb] border-[#2563eb] text-white"
+                          : "border-[#cbd5e1] bg-white"
+                      }`}
+                    >
+                      {selected ? <Check size={12} aria-hidden="true" /> : null}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          ) : (
+            <div
+              role="tabpanel"
+              aria-labelledby="tab-audio"
+              className="divide-y divide-[#e2e8f0] border border-[#e2e8f0] rounded-xl overflow-hidden"
+            >
+              {AUDIO_FORMATS.map((fmt) => {
+                const selected = container === fmt.id;
+                return (
+                  <button
+                    key={fmt.id}
+                    type="button"
+                    aria-pressed={selected}
+                    onClick={() => setContainer(fmt.id)}
+                    className={`w-full flex items-center justify-between gap-3 px-4 py-3 text-left transition-colors duration-150 cursor-pointer ${
+                      selected ? "bg-[#eff6ff]" : "bg-white hover:bg-[#f8fafc]"
+                    }`}
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <span className="text-sm font-semibold text-[#0f172a]">
+                        {fmt.label}
+                      </span>
+                      <span className="text-xs text-[#475569]">{fmt.note}</span>
+                    </div>
+                    <span
+                      className={`w-5 h-5 rounded-full flex items-center justify-center border shrink-0 ${
+                        selected
+                          ? "bg-[#2563eb] border-[#2563eb] text-white"
+                          : "border-[#cbd5e1] bg-white"
+                      }`}
+                    >
+                      {selected ? <Check size={12} aria-hidden="true" /> : null}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Collapsible Trim & Metadata Drawer */}
+          <div className="border-t border-[#e2e8f0] pt-3">
+            <button
+              type="button"
+              aria-expanded={optionsOpen}
+              onClick={() => setOptionsOpen((prev) => !prev)}
+              className="w-full flex items-center justify-between py-1.5 text-sm font-medium text-[#334155] hover:text-[#0f172a] transition-colors duration-150 cursor-pointer"
+            >
+              <span>Trim & Metadata</span>
+              <ChevronDown
+                size={16}
+                aria-hidden="true"
+                className={`text-[#64748b] transition-transform duration-150 ${
+                  optionsOpen ? "rotate-180" : ""
+                }`}
+              />
+            </button>
+
+            {optionsOpen ? (
+              <div className="dl-reveal pt-3 space-y-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label
+                      htmlFor="clip-start-input"
+                      className="block text-xs font-medium text-[#475569] mb-1"
+                    >
+                      Start time (optional)
+                    </label>
+                    <input
+                      id="clip-start-input"
+                      type="text"
+                      placeholder="00:00"
+                      value={clipStart}
+                      onChange={(e) => setClipStart(e.target.value)}
+                      className="w-full min-h-[38px] px-3 rounded-lg border border-[#e2e8f0] bg-white text-sm font-mono text-[#0f172a] placeholder:text-[#94a3b8] focus:outline-none focus:border-[#2563eb]"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="clip-end-input"
+                      className="block text-xs font-medium text-[#475569] mb-1"
+                    >
+                      End time (optional)
+                    </label>
+                    <input
+                      id="clip-end-input"
+                      type="text"
+                      placeholder="01:30"
+                      value={clipEnd}
+                      onChange={(e) => setClipEnd(e.target.value)}
+                      className="w-full min-h-[38px] px-3 rounded-lg border border-[#e2e8f0] bg-white text-sm font-mono text-[#0f172a] placeholder:text-[#94a3b8] focus:outline-none focus:border-[#2563eb]"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {!isPlaylist ? (
+                    <div className="sm:col-span-2">
+                      <label
+                        htmlFor="meta-title-input"
+                        className="block text-xs font-medium text-[#475569] mb-1"
+                      >
+                        Title
+                      </label>
+                      <input
+                        id="meta-title-input"
+                        type="text"
+                        value={customTitle}
+                        onChange={(e) => setCustomTitle(e.target.value)}
+                        className="w-full min-h-[38px] px-3 rounded-lg border border-[#e2e8f0] bg-white text-sm text-[#0f172a] focus:outline-none focus:border-[#2563eb]"
+                      />
+                    </div>
+                  ) : null}
+
+                  <div>
+                    <label
+                      htmlFor="meta-artist-input"
+                      className="block text-xs font-medium text-[#475569] mb-1"
+                    >
+                      Artist
+                    </label>
+                    <input
+                      id="meta-artist-input"
+                      type="text"
+                      value={customArtist}
+                      onChange={(e) => setCustomArtist(e.target.value)}
+                      className="w-full min-h-[38px] px-3 rounded-lg border border-[#e2e8f0] bg-white text-sm text-[#0f172a] focus:outline-none focus:border-[#2563eb]"
+                    />
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="meta-album-input"
+                      className="block text-xs font-medium text-[#475569] mb-1"
+                    >
+                      Album
+                    </label>
+                    <input
+                      id="meta-album-input"
+                      type="text"
+                      value={customAlbum}
+                      onChange={(e) => setCustomAlbum(e.target.value)}
+                      className="w-full min-h-[38px] px-3 rounded-lg border border-[#e2e8f0] bg-white text-sm text-[#0f172a] focus:outline-none focus:border-[#2563eb]"
+                    />
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="meta-year-input"
+                      className="block text-xs font-medium text-[#475569] mb-1"
+                    >
+                      Year
+                    </label>
+                    <input
+                      id="meta-year-input"
+                      type="text"
+                      value={customYear}
+                      onChange={(e) => setCustomYear(e.target.value)}
+                      className="w-full min-h-[38px] px-3 rounded-lg border border-[#e2e8f0] bg-white text-sm font-mono text-[#0f172a] focus:outline-none focus:border-[#2563eb]"
+                    />
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="meta-genre-input"
+                      className="block text-xs font-medium text-[#475569] mb-1"
+                    >
+                      Genre
+                    </label>
+                    <input
+                      id="meta-genre-input"
+                      type="text"
+                      value={customGenre}
+                      onChange={(e) => setCustomGenre(e.target.value)}
+                      className="w-full min-h-[38px] px-3 rounded-lg border border-[#e2e8f0] bg-white text-sm text-[#0f172a] focus:outline-none focus:border-[#2563eb]"
+                    />
+                  </div>
+                </div>
+
+                {isPlaylist ? (
+                  <div>
+                    <label
+                      htmlFor="folder-preset-select"
+                      className="block text-xs font-medium text-[#475569] mb-1"
+                    >
+                      Archive folder layout
+                    </label>
+                    <select
+                      id="folder-preset-select"
+                      value={folderPreset}
+                      onChange={(e) => setFolderPreset(e.target.value)}
+                      className="w-full min-h-[38px] px-3 rounded-lg border border-[#e2e8f0] bg-white text-sm text-[#0f172a] focus:outline-none focus:border-[#2563eb]"
+                    >
+                      {FOLDER_PRESETS.map((preset) => (
+                        <option key={preset.id} value={preset.id}>
+                          {preset.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
                 ) : null}
-              </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label htmlFor="clip-start-input" className="studio-label">
-                    Start timestamp (SS, MM:SS, or HH:MM:SS)
-                  </label>
-                  <input
-                    id="clip-start-input"
-                    type="text"
-                    className="studio-input studio-mono"
-                    placeholder="00:00"
-                    value={clipStart}
-                    onChange={(e) => setClipStart(e.target.value)}
-                  />
-                </div>
-                <div>
-                  <label htmlFor="clip-end-input" className="studio-label">
-                    End timestamp (optional)
-                  </label>
-                  <input
-                    id="clip-end-input"
-                    type="text"
-                    className="studio-input studio-mono"
-                    placeholder="01:30"
-                    value={clipEnd}
-                    onChange={(e) => setClipEnd(e.target.value)}
-                  />
-                </div>
-              </div>
-
-              <label className="studio-well flex items-center justify-between gap-3 cursor-pointer">
-                <div className="space-y-0.5">
-                  <span className="text-sm font-semibold block">Fetch English subtitles</span>
-                  <span className="text-xs" style={{ color: "var(--color-muted)" }}>
-                    Downloads available English caption tracks alongside the video
-                  </span>
-                </div>
-                <input
-                  type="checkbox"
-                  checked={embedSubtitles}
-                  onChange={(e) => setEmbedSubtitles(e.target.checked)}
-                  style={{ accentColor: "var(--color-accent)", width: 18, height: 18 }}
-                />
-              </label>
-            </div>
-          ) : null}
-
-          {activeTab === "organize" ? (
-            <div id="panel-organize" role="tabpanel" aria-labelledby="tab-organize" className="space-y-5">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <h3 className="text-sm font-semibold">Metadata tags & folder organization</h3>
-                <div className="flex flex-wrap gap-4 text-sm">
+                <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-[#334155]">
                   <label className="inline-flex items-center gap-2 cursor-pointer">
                     <input
                       type="checkbox"
                       checked={embedMetadata}
                       onChange={(e) => setEmbedMetadata(e.target.checked)}
-                      style={{ accentColor: "var(--color-accent)" }}
+                      className="accent-[#2563eb]"
                     />
-                    <span>Embed tags</span>
+                    <span>Embed metadata</span>
                   </label>
                   <label className="inline-flex items-center gap-2 cursor-pointer">
                     <input
@@ -857,169 +1035,56 @@ export function StreamWorkbench({
                       checked={embedThumbnail}
                       onChange={(e) => setEmbedThumbnail(e.target.checked)}
                       disabled={!embedMetadata}
-                      style={{ accentColor: "var(--color-accent)" }}
+                      className="accent-[#2563eb]"
                     />
                     <span>Embed cover art</span>
                   </label>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                {!isPlaylist ? (
-                  <div className="sm:col-span-2">
-                    <label htmlFor="meta-title-input" className="studio-label">
-                      Title
+                  {mediaTab === "video" ? (
+                    <label className="inline-flex items-center gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={embedSubtitles}
+                        onChange={(e) => setEmbedSubtitles(e.target.checked)}
+                        className="accent-[#2563eb]"
+                      />
+                      <span>Include English subtitles</span>
                     </label>
-                    <input
-                      id="meta-title-input"
-                      type="text"
-                      className="studio-input"
-                      value={customTitle}
-                      onChange={(e) => setCustomTitle(e.target.value)}
-                    />
-                  </div>
-                ) : null}
-
-                <div>
-                  <label htmlFor="meta-artist-input" className="studio-label">
-                    Artist or creator
-                  </label>
-                  <input
-                    id="meta-artist-input"
-                    type="text"
-                    className="studio-input"
-                    value={customArtist}
-                    onChange={(e) => setCustomArtist(e.target.value)}
-                  />
-                </div>
-
-                <div>
-                  <label htmlFor="meta-album-input" className="studio-label">
-                    Album or collection
-                  </label>
-                  <input
-                    id="meta-album-input"
-                    type="text"
-                    className="studio-input"
-                    value={customAlbum}
-                    onChange={(e) => setCustomAlbum(e.target.value)}
-                  />
-                </div>
-
-                <div>
-                  <label htmlFor="meta-year-input" className="studio-label">
-                    Year
-                  </label>
-                  <input
-                    id="meta-year-input"
-                    type="text"
-                    className="studio-input studio-mono"
-                    value={customYear}
-                    onChange={(e) => setCustomYear(e.target.value)}
-                  />
-                </div>
-
-                <div>
-                  <label htmlFor="meta-genre-input" className="studio-label">
-                    Genre
-                  </label>
-                  <input
-                    id="meta-genre-input"
-                    type="text"
-                    className="studio-input"
-                    value={customGenre}
-                    onChange={(e) => setCustomGenre(e.target.value)}
-                  />
+                  ) : null}
                 </div>
               </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label htmlFor="folder-preset-select" className="studio-label">
-                    Folder template
-                  </label>
-                  <select
-                    id="folder-preset-select"
-                    className="studio-select"
-                    value={folderPreset}
-                    onChange={(e) => setFolderPreset(e.target.value)}
-                  >
-                    {FOLDER_PRESETS.map((preset) => (
-                      <option key={preset.id} value={preset.id}>
-                        {preset.label}
-                      </option>
-                    ))}
-                    <option value="custom">Custom path template</option>
-                  </select>
-                </div>
-
-                {folderPreset === "custom" ? (
-                  <div>
-                    <label htmlFor="custom-template-input" className="studio-label">
-                      Custom pattern
-                    </label>
-                    <input
-                      id="custom-template-input"
-                      type="text"
-                      className="studio-input studio-mono"
-                      value={customTemplate}
-                      onChange={(e) => setCustomTemplate(e.target.value)}
-                      placeholder="{uploader}/{album}/{index} - {title}"
-                    />
-                  </div>
-                ) : null}
-              </div>
-
-              <div className="studio-well space-y-1">
-                <div className="flex items-center gap-2 text-xs" style={{ color: "var(--color-muted)" }}>
-                  <FolderTree size={14} aria-hidden="true" style={{ color: "var(--color-accent)" }} />
-                  <span>Visual output path preview</span>
-                </div>
-                <p className="text-sm studio-mono break-all" style={{ color: "var(--color-ink)" }}>
-                  {previewPath}
-                </p>
-              </div>
-            </div>
-          ) : null}
+            ) : null}
+          </div>
 
           {submitError ? (
-            <p role="alert" className="text-sm" style={{ color: "var(--color-error)" }}>
+            <p role="alert" className="text-sm text-[#b91c1c]">
               {submitError}
             </p>
           ) : null}
         </div>
 
-        <div
-          className="px-5 sm:px-6 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-          style={{
-            background: "var(--color-well)",
-            borderTop: "1px solid var(--color-rule)",
-          }}
-        >
-          <div className="flex items-center gap-2.5 min-w-0">
-            <Sparkles size={16} aria-hidden="true" className="shrink-0" style={{ color: "var(--color-success)" }} />
-            <span className="studio-mono text-xs sm:text-sm truncate" style={{ color: "var(--color-ink-2)" }}>
-              {isPlaylist
-                ? `${selectedPlaylistItems.length} track(s) -> ${container.toUpperCase()} ZIP`
-                : `Output: ${previewPath}`}
-              {clipStart || clipEnd
-                ? ` (${clipStart || "0:00"} - ${clipEnd || "end"})`
-                : ""}
-            </span>
-          </div>
+        {/* Footer Action Bar */}
+        <div className="px-5 sm:px-6 py-4 bg-[#f8fafc] border-t border-[#e2e8f0] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <span className="text-xs font-mono text-[#475569] truncate tabular-nums">
+            {isPlaylist
+              ? `${selectedPlaylistItems.length} item(s) · ${summaryLabel}`
+              : summaryLabel}
+            {clipStart || clipEnd
+              ? ` · ${clipStart || "0:00"}–${clipEnd || "end"}`
+              : ""}
+          </span>
 
           <button
             type="submit"
             disabled={isSubmitting || (isPlaylist && selectedPlaylistItems.length === 0)}
-            className="studio-btn studio-btn-primary shrink-0"
+            className="inline-flex items-center justify-center gap-2 min-h-[42px] px-6 rounded-xl bg-[#2563eb] hover:bg-[#1d4ed8] disabled:opacity-55 text-white text-sm font-semibold transition-colors duration-150 shrink-0 cursor-pointer disabled:cursor-not-allowed active:translate-y-px"
           >
             <ArrowDownToLine size={16} aria-hidden="true" />
             <span>
               {isSubmitting
                 ? "Starting..."
                 : isPlaylist
-                  ? `Download ${selectedPlaylistItems.length} item(s)`
-                  : "Start Download"}
+                  ? `Download (${selectedPlaylistItems.length})`
+                  : "Download"}
             </span>
           </button>
         </div>

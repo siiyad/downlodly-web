@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import hmac
 import json
 import mimetypes
 import os
+import re
+import secrets
 import shutil
 import subprocess
 import threading
@@ -226,8 +229,19 @@ def _run_ffmpeg_convert(
         threading.Event().wait(0.2)
 
     if proc.returncode != 0:
-        stderr_out = (proc.stderr.read() if proc.stderr else "").strip()
-        raise RuntimeError(f"FFmpeg failed (exit {proc.returncode}): {stderr_out[:300]}")
+        if proc.stderr:
+            proc.stderr.read()
+        raise ClassifiedJobError(
+            ClassifiedMediaError(
+                code="PROCESSING_ERROR",
+                title="Media conversion failed",
+                message="Could not convert this stream into the requested output format.",
+                hint="Try selecting a different output format or quality option.",
+            )
+        )
+
+
+_JOB_ID_PATTERN = re.compile(r"^[a-f0-9]{12,32}$")
 
 
 class JobManager:
@@ -236,6 +250,7 @@ class JobManager:
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
         self.jobs: dict[str, JobRecord] = {}
+        self._job_token_hashes: dict[str, str] = {}
         self._cancel_events: dict[str, threading.Event] = {}
         self._subscribers: dict[str, list[asyncio.Queue[dict[str, Any]]]] = {}
         self._semaphore = asyncio.Semaphore(settings.max_concurrent_jobs)
@@ -251,6 +266,29 @@ class JobManager:
     def _meta_path(self, job_id: str) -> Path:
         return self._job_dir(job_id) / "meta.json"
 
+    def _token_path(self, job_id: str) -> Path:
+        return self._job_dir(job_id) / "token.sha256"
+
+    def _save_token_hash(self, job_id: str, token_hash: str) -> None:
+        job_dir = self._job_dir(job_id)
+        job_dir.mkdir(parents=True, exist_ok=True)
+        tok_path = self._token_path(job_id)
+        tok_path.write_text(token_hash, encoding="utf-8")
+        try:
+            os.chmod(tok_path, 0o600)
+        except OSError:
+            pass
+
+    def verify_job_token(self, job_id: str, token: str | None) -> bool:
+        """Constant-time verification of a per-job bearer/access token."""
+        if not token or not _JOB_ID_PATTERN.fullmatch(job_id):
+            return False
+        expected_hash = self._job_token_hashes.get(job_id)
+        if not expected_hash:
+            return False
+        provided_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+        return hmac.compare_digest(expected_hash, provided_hash)
+
     def _save_job(self, job: JobRecord) -> None:
         job_dir = self._job_dir(job.job_id)
         job_dir.mkdir(parents=True, exist_ok=True)
@@ -265,12 +303,21 @@ class JobManager:
         for child in self.settings.jobs_dir.iterdir():
             if not child.is_dir():
                 continue
+            if not _JOB_ID_PATTERN.fullmatch(child.name):
+                shutil.rmtree(child, ignore_errors=True)
+                continue
             meta = child / "meta.json"
-            if not meta.exists():
+            tok_file = child / "token.sha256"
+            if not meta.exists() or not tok_file.exists():
+                shutil.rmtree(child, ignore_errors=True)
                 continue
             try:
                 job = JobRecord.model_validate_json(meta.read_text(encoding="utf-8"))
+                token_hash = tok_file.read_text(encoding="utf-8").strip()
+                if not token_hash:
+                    raise ValueError("Missing token hash")
             except Exception:
+                shutil.rmtree(child, ignore_errors=True)
                 continue
             if job.expires_at < now:
                 shutil.rmtree(child, ignore_errors=True)
@@ -287,6 +334,7 @@ class JobManager:
                 job.error = "Worker restarted before job finished."
                 job.updated_at = now
                 self._save_job(job)
+            self._job_token_hashes[job.job_id] = token_hash
             self.jobs[job.job_id] = job
 
     def _emit_event(self, job: JobRecord) -> None:
@@ -361,7 +409,7 @@ class JobManager:
             )
         )
 
-    async def create_job(self, req: CreateJobRequest) -> JobRecord:
+    async def create_job(self, req: CreateJobRequest) -> tuple[JobRecord, str]:
         # Validate clip timestamps upfront
         clip_start = parse_timestamp_seconds(req.clip_start)
         clip_end = parse_timestamp_seconds(req.clip_end)
@@ -389,6 +437,8 @@ class JobManager:
             )
 
         job_id = uuid.uuid4().hex[:12]
+        access_token = secrets.token_urlsafe(24)
+        token_hash = hashlib.sha256(access_token.encode("utf-8")).hexdigest()
         now = _utc_now()
         job = JobRecord(
             job_id=job_id,
@@ -406,7 +456,9 @@ class JobManager:
         )
         self._append_log(job, f"Queued {len(validated_items)} item(s) for {req.container.value.upper()}.")
         self.jobs[job_id] = job
+        self._job_token_hashes[job_id] = token_hash
         self._cancel_events[job_id] = threading.Event()
+        self._save_token_hash(job_id, token_hash)
         self._save_job(job)
 
         # Keep cookies strictly in memory/ephemeral 0600 temp file; never persist to meta.json
@@ -422,7 +474,7 @@ class JobManager:
                 cookies_txt=ephemeral_cookies,
             )
         )
-        return job
+        return job, access_token
 
     def cancel_job(self, job_id: str) -> JobRecord | None:
         job = self.jobs.get(job_id)
@@ -453,6 +505,7 @@ class JobManager:
         if ev:
             ev.set()
         self.jobs.pop(job_id, None)
+        self._job_token_hashes.pop(job_id, None)
         shutil.rmtree(self._job_dir(job_id), ignore_errors=True)
         return True
 
@@ -522,8 +575,7 @@ class JobManager:
                     code="UPSTREAM_TIMEOUT",
                     title="Transfer timed out",
                     message=job.error,
-                    hint="Try clipping a shorter time range or switching to a local worker in Settings.",
-                    can_retry_locally=True,
+                    hint="Try clipping a shorter time range or choosing a lower quality preset.",
                 )
                 self._append_log(job, job.error)
                 self._save_job(job)
@@ -544,19 +596,23 @@ class JobManager:
                         title=exc.classified.title,
                         message=exc.classified.message,
                         hint=exc.classified.hint,
-                        can_retry_with_cookies=exc.classified.can_retry_with_cookies,
-                        can_retry_locally=exc.classified.can_retry_locally,
                     )
                     self._append_log(job, f"Failed ({exc.classified.code}): {exc.classified.title}")
                 self._save_job(job)
                 self._emit_event(job)
-            except Exception as exc:
+            except Exception:
                 if cancel_event.is_set():
                     job.status = JobStage.CANCELLED
                 else:
                     job.status = JobStage.FAILED
-                    job.error = str(exc)[:300]
-                    self._append_log(job, f"Failed: {job.error}")
+                    job.error = "Could not complete media processing for this request."
+                    job.error_detail = ErrorBody(
+                        code="PROCESSING_ERROR",
+                        title="Processing failed",
+                        message=job.error,
+                        hint="Verify the link is publicly accessible and try again.",
+                    )
+                    self._append_log(job, "Processing failed.")
                 self._save_job(job)
                 self._emit_event(job)
 
@@ -587,7 +643,7 @@ class JobManager:
             job.current_item_index = item_pos + 1
             item.status = JobStage.PROBING
             job.status = JobStage.PROBING
-            self._append_log(job, f"[{item_pos + 1}/{total_items}] Inspecting stream: {item.url}")
+            self._append_log(job, f"[{item_pos + 1}/{total_items}] Preparing stream.")
             self._emit_from_thread(job)
 
             item_stage_dir = staging_dir / f"item_{item.index}"
@@ -705,7 +761,7 @@ class JobManager:
             # Convert / Remux / Trim
             item.status = JobStage.CONVERTING
             job.status = JobStage.CONVERTING
-            self._append_log(job, f"[{item_pos + 1}/{total_items}] Converting to {req.container.value.upper()} via FFmpeg.")
+            self._append_log(job, f"[{item_pos + 1}/{total_items}] Converting to {req.container.value.upper()}.")
             self._emit_from_thread(job)
 
             rel_posix = build_organized_relpath(
@@ -777,8 +833,8 @@ class JobManager:
                     cover_bytes, cover_mime = _fetch_thumbnail_sync(info.get("thumbnail"))
                 try:
                     embedded_tags = embed_media_metadata(dest_file, meta_dict, cover_bytes, cover_mime)
-                except Exception as tag_exc:
-                    self._append_log(job, f"Tag warning (non-fatal): {str(tag_exc)[:120]}")
+                except Exception:
+                    self._append_log(job, "Metadata embedding skipped for this container.")
 
             size_bytes = dest_file.stat().st_size
             mime_type = _MIME_OVERRIDES.get(req.container.value, "application/octet-stream")

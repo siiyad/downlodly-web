@@ -36,7 +36,7 @@ export function formatBytes(bytes: number | null | undefined): string {
 }
 
 export function formatSpeed(bps: number | null | undefined): string {
-  if (!bps || bps <= 0) return "--";
+  if (!bps || bps <= 0) return "";
   return `${formatBytes(bps)}/s`;
 }
 
@@ -50,6 +50,26 @@ export function formatDuration(seconds: number | null | undefined): string {
     return `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
   }
   return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+}
+
+export function formatRelativeDate(isoString: string): string {
+  try {
+    const dt = new Date(isoString);
+    return dt.toLocaleDateString(undefined, {
+      month: "short",
+      day: "numeric",
+    });
+  } catch {
+    return "";
+  }
+}
+
+export function extractSourceDomain(url: string): string {
+  try {
+    return new URL(url).hostname.replace(/^www\./i, "");
+  } catch {
+    return "Public link";
+  }
 }
 
 export function sanitizeSegmentClient(value: string | undefined, fallback: string): string {
@@ -100,13 +120,4 @@ export function previewOrganizedPath(
   if (parts.length === 0) parts.push(tokens.title);
   parts[parts.length - 1] = `${parts[parts.length - 1]}.${ext}`;
   return parts.join("/");
-}
-
-export function formatUtcTime(isoString: string): string {
-  try {
-    const dt = new Date(isoString);
-    return `${dt.toISOString().slice(11, 19)} UTC`;
-  } catch {
-    return isoString;
-  }
 }

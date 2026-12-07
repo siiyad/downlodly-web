@@ -23,11 +23,15 @@ export function persistLocalHistory(jobs: JobRecord[]): void {
   if (typeof window === "undefined") return;
   try {
     const finished = jobs
-      .filter((j) => j.status === "completed" || j.status === "failed" || j.status === "cancelled")
+      .filter(
+        (j) =>
+          j.status === "completed" ||
+          j.status === "failed" ||
+          j.status === "cancelled",
+      )
       .slice(0, MAX_HISTORY_ITEMS)
       .map((j) => ({
         ...j,
-        logs: j.logs.slice(-20),
         fromLocalHistory: true,
       }));
     window.localStorage.setItem(HISTORY_KEY, JSON.stringify(finished));
@@ -45,18 +49,26 @@ export function clearLocalHistory(): void {
   }
 }
 
-export function mergeJobsWithHistory(
-  liveJobs: JobRecord[],
-  historyJobs: JobRecord[],
-): JobRecord[] {
-  const byId = new Map<string, JobRecord>();
-  for (const hist of historyJobs) {
-    byId.set(hist.job_id, { ...hist, fromLocalHistory: true });
-  }
-  for (const live of liveJobs) {
-    byId.set(live.job_id, { ...live, fromLocalHistory: false });
-  }
-  return Array.from(byId.values()).sort((a, b) =>
-    b.created_at.localeCompare(a.created_at),
+export function upsertLocalHistory(job: JobRecord): JobRecord[] {
+  const existing = loadLocalHistory().filter((item) => item.job_id !== job.job_id);
+  const next = [{ ...job, fromLocalHistory: true }, ...existing].slice(
+    0,
+    MAX_HISTORY_ITEMS,
   );
+  persistLocalHistory(next);
+  return next;
+}
+
+export function removeFromLocalHistory(jobId: string): JobRecord[] {
+  const next = loadLocalHistory().filter((item) => item.job_id !== jobId);
+  persistLocalHistory(next);
+  return next;
+}
+
+export function isHistoryFileAvailable(job: JobRecord): boolean {
+  if (job.status !== "completed" || !job.outputs || job.outputs.length === 0) {
+    return false;
+  }
+  const expiresMs = Date.parse(job.expires_at);
+  return Number.isFinite(expiresMs) && expiresMs > Date.now();
 }
