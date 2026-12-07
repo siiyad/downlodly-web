@@ -16,9 +16,9 @@ downlodly-web/
 ```
 
 ### Live Endpoints
-- **GitHub Repository:** https://github.com/siiyad/downlodly-web
 - **Frontend (Vercel Production):** https://frontend-navy-xi-gdl1haaz3q.vercel.app
-- **Backend Worker (Render Docker Blueprint):** [![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/siiyad/downlodly-web) _(Configured via [`render.yaml`](./render.yaml) — Hugging Face Spaces Docker SDK now requires HF PRO)_
+- **Backend Worker (Render Docker):** https://downlodly-api.onrender.com (Health check: `https://downlodly-api.onrender.com/api/health`)
+- **GitHub Repository:** https://github.com/siiyad/downlodly-web
 
 ## Key Features
 - **Stream & Playlist Inspector (`/api/probe`)**: Detects direct video/audio streams, `.m3u8` HLS manifests, and playlists without downloading first. Explicitly blocks DRM-encrypted streams and private/SSRF network targets.

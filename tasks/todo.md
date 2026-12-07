@@ -9,4 +9,4 @@
 - [x] Task 7: Metadata & Folder Organizer + Live SSE Queue & Download/FS saver
 - [x] Task 8: Backend URL switcher & health diagnostics dialog
 - [x] Task 9: `docker-compose.yml`, `README.md`, E2E browser QA + `sloplint`
-- [~] Task 10: GitHub push & Vercel production live; Render backend requires user Render auth/API key (HF Docker Spaces returned 402 PRO required)
+- [x] Task 10: GitHub push, Render Docker backend deploy, Vercel frontend deploy, and live Playwright E2E QA
