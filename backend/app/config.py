@@ -40,6 +40,7 @@ class Settings(BaseSettings):
     max_filesize_mb: int = 1800
     probe_timeout_seconds: int = 35
     job_timeout_seconds: int = 1800
+    upstream_proxy: str | None = None
 
     @property
     def jobs_dir(self) -> Path:
@@ -48,6 +49,11 @@ class Settings(BaseSettings):
     @property
     def allowed_origins_list(self) -> list[str]:
         return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
+
+    @property
+    def clean_upstream_proxy(self) -> str | None:
+        val = (self.upstream_proxy or "").strip()
+        return val or None
 
 
 @lru_cache(maxsize=1)

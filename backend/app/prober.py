@@ -1,12 +1,17 @@
-"""Media stream probing and format extraction via yt-dlp."""
+"""Media stream probing and format extraction via direct ffprobe fast-path and yt-dlp."""
 
 from __future__ import annotations
 
 import asyncio
+import json
+import os
+import subprocess
 from datetime import datetime, timezone
+from pathlib import PurePosixPath
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import unquote, urljoin, urlparse
 
+import httpx
 import yt_dlp
 
 from app.config import Settings
@@ -17,7 +22,38 @@ from app.models import (
     ProbeResponse,
     SuggestedMetadata,
 )
-from app.security import temporary_cookies_file, validate_external_url
+from app.security import UnsafeURLError, temporary_cookies_file, validate_external_url
+
+_DIRECT_MEDIA_EXTENSIONS = (
+    ".m3u8",
+    ".mp4",
+    ".webm",
+    ".mkv",
+    ".mov",
+    ".mp3",
+    ".m4a",
+    ".wav",
+    ".ogg",
+    ".flac",
+    ".opus",
+    ".aac",
+)
+
+_HLS_CONTENT_TYPES = {
+    "application/vnd.apple.mpegurl",
+    "application/x-mpegurl",
+    "vnd.apple.mpegurl",
+    "audio/mpegurl",
+    "audio/x-mpegurl",
+}
+
+_HLS_DRM_MARKERS = (
+    "sample-aes",
+    "com.apple.streamingkeydelivery",
+    "edef8ba9-79d6-4ace-a3c8-27dcd51d21ed",
+    "com.widevine.alpha",
+    "com.microsoft.playready",
+)
 
 
 class ProbeError(Exception):
@@ -186,12 +222,345 @@ def _deduplicate_formats(raw_formats: list[dict[str, Any]]) -> list[MediaFormatO
     return ordered
 
 
+def _has_direct_extension(url: str) -> bool:
+    path = urlparse(url).path.lower()
+    return any(path.endswith(ext) for ext in _DIRECT_MEDIA_EXTENSIONS)
+
+
+def _is_direct_content_type(content_type: str) -> bool:
+    ctype = content_type.split(";", 1)[0].strip().lower()
+    return ctype.startswith(("video/", "audio/")) or ctype in _HLS_CONTENT_TYPES
+
+
+def _inspect_direct_url_headers(
+    url: str, settings: Settings
+) -> tuple[str, str, int | None, bool]:
+    """Perform an SSRF-safe HEAD (or fallback header GET) to detect direct media streams."""
+    current = url
+    proxy = settings.clean_upstream_proxy
+    headers = {"User-Agent": "Downlodly/1.0"}
+
+    try:
+        with httpx.Client(timeout=5.0, follow_redirects=False, proxy=proxy) as client:
+            for _ in range(4):
+                resp = client.head(current, headers=headers)
+                if resp.status_code in (405, 501):
+                    with client.stream("GET", current, headers=headers) as stream_resp:
+                        resp = stream_resp
+                        if resp.status_code in (301, 302, 303, 307, 308):
+                            loc = resp.headers.get("location")
+                            if not loc:
+                                break
+                            current = validate_external_url(urljoin(current, loc))
+                            continue
+                        ctype = resp.headers.get("content-type", "")
+                        clen_raw = resp.headers.get("content-length")
+                        clen = int(clen_raw) if clen_raw and clen_raw.isdigit() else None
+                        return current, ctype, clen, _has_direct_extension(current) or _is_direct_content_type(ctype)
+
+                if resp.status_code in (301, 302, 303, 307, 308):
+                    loc = resp.headers.get("location")
+                    if not loc:
+                        break
+                    current = validate_external_url(urljoin(current, loc))
+                    continue
+
+                ctype = resp.headers.get("content-type", "")
+                clen_raw = resp.headers.get("content-length")
+                clen = int(clen_raw) if clen_raw and clen_raw.isdigit() else None
+                is_direct = _has_direct_extension(current) or _is_direct_content_type(ctype)
+                return current, ctype, clen, is_direct
+    except UnsafeURLError:
+        raise
+    except Exception:
+        pass
+
+    return current, "", None, _has_direct_extension(current)
+
+
+def _check_hls_manifest_drm(url: str, settings: Settings) -> None:
+    """Inspect HLS playlist headers for DRM signaling before invoking ffprobe."""
+    proxy = settings.clean_upstream_proxy
+    try:
+        with httpx.Client(timeout=6.0, follow_redirects=False, proxy=proxy) as client:
+            resp = client.get(url, headers={"User-Agent": "Downlodly/1.0"})
+            if resp.status_code != 200:
+                return
+            snippet = resp.text[:131072].lower()
+            if any(marker in snippet for marker in _HLS_DRM_MARKERS):
+                raise ProbeError.from_classified(
+                    classify_media_error("drm protected stream", context="inspect")
+                )
+    except ProbeError:
+        raise
+    except Exception:
+        return
+
+
+def _parse_fps(rate_str: str | None) -> float | None:
+    if not rate_str or rate_str in ("0/0", "0"):
+        return None
+    if "/" in rate_str:
+        num_s, den_s = rate_str.split("/", 1)
+        try:
+            num = float(num_s)
+            den = float(den_s)
+            return round(num / den, 2) if den > 0 and num > 0 else None
+        except ValueError:
+            return None
+    try:
+        val = float(rate_str)
+        return round(val, 2) if val > 0 else None
+    except ValueError:
+        return None
+
+
+def _ext_from_url_or_format(url: str, format_name: str, is_hls: bool, has_video: bool) -> str:
+    if is_hls:
+        return "mp4"
+    suffix = PurePosixPath(urlparse(url).path).suffix.lower().lstrip(".")
+    if suffix and suffix in {e.lstrip(".") for e in _DIRECT_MEDIA_EXTENSIONS}:
+        return suffix
+    lowered = format_name.lower()
+    if "webm" in lowered or "matroska" in lowered:
+        return "webm" if "webm" in lowered else "mkv"
+    if "mp3" in lowered:
+        return "mp3"
+    if "wav" in lowered:
+        return "wav"
+    if "ogg" in lowered:
+        return "ogg"
+    if "flac" in lowered:
+        return "flac"
+    return "mp4" if has_video else "m4a"
+
+
+def _probe_direct_via_ffprobe(
+    url: str,
+    content_type: str,
+    content_length: int | None,
+    settings: Settings,
+) -> ProbeResponse | None:
+    """Fast-path probe for direct media files and open HLS playlists via ffprobe."""
+    ctype_lower = content_type.split(";", 1)[0].strip().lower()
+    is_hls_hint = urlparse(url).path.lower().endswith(".m3u8") or ctype_lower in _HLS_CONTENT_TYPES
+    if is_hls_hint:
+        _check_hls_manifest_drm(url, settings)
+
+    cmd = [
+        "ffprobe",
+        "-v",
+        "error",
+        "-rw_timeout",
+        "12000000",
+        "-print_format",
+        "json",
+        "-show_format",
+        "-show_streams",
+        "-show_programs",
+        url,
+    ]
+    env = None
+    proxy = settings.clean_upstream_proxy
+    if proxy and proxy.startswith(("http://", "https://")):
+        env = {**os.environ, "http_proxy": proxy, "https_proxy": proxy}
+
+    try:
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=15,
+            env=env,
+        )
+    except (subprocess.SubprocessError, OSError):
+        return None
+
+    if proc.returncode != 0 or not proc.stdout.strip():
+        return None
+
+    try:
+        data = json.loads(proc.stdout)
+    except json.JSONDecodeError:
+        return None
+
+    fmt_info = data.get("format") or {}
+    programs = data.get("programs") or []
+    streams = data.get("streams") or []
+    if not programs and not streams:
+        return None
+
+    format_name = str(fmt_info.get("format_name") or "").lower()
+    is_hls = is_hls_hint or "hls" in format_name or "applehttp" in format_name
+
+    duration_raw = fmt_info.get("duration")
+    if not duration_raw:
+        for st in streams:
+            if st.get("duration"):
+                duration_raw = st["duration"]
+                break
+    try:
+        duration_sec = float(duration_raw) if duration_raw and float(duration_raw) > 0 else None
+    except (TypeError, ValueError):
+        duration_sec = None
+
+    has_subtitles = any(s.get("codec_type") == "subtitle" for s in streams)
+    formats: list[MediaFormatOption] = []
+
+    if programs:
+        by_height: dict[int, MediaFormatOption] = {}
+        for prog in programs:
+            prog_streams = prog.get("streams") or []
+            vid = next((s for s in prog_streams if s.get("codec_type") == "video"), None)
+            aud = next((s for s in prog_streams if s.get("codec_type") == "audio"), None)
+            if not vid and not aud:
+                continue
+            tags = prog.get("tags") or {}
+            bitrate_raw = tags.get("variant_bitrate") or (vid or aud or {}).get("bit_rate")
+            try:
+                tbr_kbps = round(float(bitrate_raw) / 1000.0, 1) if bitrate_raw else None
+            except (TypeError, ValueError):
+                tbr_kbps = None
+
+            if vid and vid.get("height"):
+                height = int(vid["height"])
+                width = vid.get("width")
+                fps = _parse_fps(vid.get("avg_frame_rate") or vid.get("r_frame_rate"))
+                vcodec = str(vid.get("codec_name")) if vid.get("codec_name") else None
+                acodec = str(aud.get("codec_name")) if aud and aud.get("codec_name") else None
+                option = MediaFormatOption(
+                    format_id=f"ffprobe-h{height}",
+                    ext="mp4",
+                    label=f"{height}p / MP4 / HLS",
+                    kind="hls" if is_hls else "video_audio",
+                    resolution=f"{width}x{height}" if width else f"{height}p",
+                    height=height,
+                    fps=fps,
+                    vcodec=vcodec,
+                    acodec=acodec,
+                    tbr_kbps=tbr_kbps,
+                    filesize_bytes=None,
+                    protocol="m3u8_native" if is_hls else "https",
+                )
+                prev = by_height.get(height)
+                if not prev or (option.tbr_kbps or 0) > (prev.tbr_kbps or 0):
+                    by_height[height] = option
+
+        formats.extend(
+            sorted(by_height.values(), key=lambda o: (-(o.height or 0), -(o.tbr_kbps or 0.0)))
+        )
+
+    if not formats:
+        vid = next((s for s in streams if s.get("codec_type") == "video"), None)
+        aud = next((s for s in streams if s.get("codec_type") == "audio"), None)
+        if not vid and not aud:
+            return None
+
+        has_video = vid is not None
+        ext = _ext_from_url_or_format(url, format_name, is_hls, has_video)
+        bitrate_raw = fmt_info.get("bit_rate") or (vid or aud or {}).get("bit_rate")
+        try:
+            tbr_kbps = round(float(bitrate_raw) / 1000.0, 1) if bitrate_raw else None
+        except (TypeError, ValueError):
+            tbr_kbps = None
+
+        size_raw = fmt_info.get("size") or content_length
+        try:
+            filesize_bytes = int(size_raw) if size_raw and int(size_raw) > 2048 and not is_hls else None
+        except (TypeError, ValueError):
+            filesize_bytes = None
+
+        if vid:
+            height = int(vid["height"]) if vid.get("height") else None
+            width = vid.get("width")
+            fps = _parse_fps(vid.get("avg_frame_rate") or vid.get("r_frame_rate"))
+            kind = "hls" if is_hls else ("video_audio" if aud else "video_only")
+            res_str = f"{width}x{height}" if width and height else (f"{height}p" if height else None)
+            label_res = f"{height}p" if height else "Video"
+            formats.append(
+                MediaFormatOption(
+                    format_id="direct",
+                    ext=ext,
+                    label=f"{label_res} / {ext.upper()}",
+                    kind=kind,
+                    resolution=res_str,
+                    height=height,
+                    fps=fps,
+                    vcodec=str(vid.get("codec_name")) if vid.get("codec_name") else None,
+                    acodec=str(aud.get("codec_name")) if aud and aud.get("codec_name") else None,
+                    tbr_kbps=tbr_kbps,
+                    filesize_bytes=filesize_bytes,
+                    protocol="m3u8_native" if is_hls else "https",
+                )
+            )
+        elif aud:
+            formats.append(
+                MediaFormatOption(
+                    format_id="direct",
+                    ext=ext,
+                    label=f"Audio / {ext.upper()}",
+                    kind="audio_only",
+                    resolution="audio only",
+                    height=None,
+                    fps=None,
+                    vcodec=None,
+                    acodec=str(aud.get("codec_name")) if aud.get("codec_name") else None,
+                    tbr_kbps=tbr_kbps,
+                    filesize_bytes=filesize_bytes,
+                    protocol="m3u8_native" if is_hls else "https",
+                )
+            )
+
+    tags = fmt_info.get("tags") or {}
+    parsed = urlparse(url)
+    stem = unquote(PurePosixPath(parsed.path).stem or "").strip()
+    fallback_title = stem or (parsed.hostname or "Media Stream")
+    title = str(tags.get("title") or fallback_title).strip() or fallback_title
+    domain_host = (parsed.hostname or "Open Stream").replace("www.", "")
+    uploader = str(tags.get("artist") or tags.get("album_artist") or domain_host).strip() or domain_host
+    album = str(tags.get("album") or "Singles").strip() or "Singles"
+    raw_date = str(tags.get("date") or tags.get("year") or "")
+    year = raw_date[:4] if len(raw_date) >= 4 and raw_date[:4].isdigit() else str(datetime.now(timezone.utc).year)
+    genre = str(tags.get("genre") or "Media").strip() or "Media"
+
+    return ProbeResponse(
+        source_type="hls" if is_hls else "single",
+        url=url,
+        webpage_url=url,
+        extractor="Direct",
+        title=title,
+        uploader=uploader,
+        duration_seconds=duration_sec,
+        thumbnail_url=None,
+        is_live=is_hls and duration_sec is None,
+        has_subtitles=has_subtitles,
+        formats=formats,
+        entries=[],
+        suggested_metadata=SuggestedMetadata(
+            title=title,
+            artist=uploader,
+            album=album,
+            year=year,
+            genre=genre,
+        ),
+    )
+
+
 def _sync_probe(
     url: str,
     include_playlist: bool,
     settings: Settings,
     cookies_txt: str | None = None,
 ) -> ProbeResponse:
+    # 1. Direct media & HLS fast-path via ffprobe (avoids yt-dlp overhead on direct streams)
+    if not cookies_txt:
+        final_url, content_type, content_length, is_direct = _inspect_direct_url_headers(url, settings)
+        if is_direct:
+            direct_res = _probe_direct_via_ffprobe(final_url, content_type, content_length, settings)
+            if direct_res is not None:
+                return direct_res
+
+    # 2. Fallback to yt-dlp for supported public webpage links
     ydl_opts: dict[str, Any] = {
         "quiet": True,
         "no_warnings": True,
@@ -204,6 +573,8 @@ def _sync_probe(
         "playlistend": settings.max_playlist_items,
         "ignoreerrors": False,
     }
+    if settings.clean_upstream_proxy:
+        ydl_opts["proxy"] = settings.clean_upstream_proxy
 
     try:
         with temporary_cookies_file(cookies_txt) as cookie_path:

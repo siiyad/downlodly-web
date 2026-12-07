@@ -1,6 +1,7 @@
 import { NextRequest } from "next/server";
 import {
   cleanErrorJson,
+  fetchBackendWithColdStartRetry,
   forwardBackendError,
   getBackendBaseUrl,
   isValidJobId,
@@ -26,15 +27,20 @@ export async function GET(
   }
 
   try {
-    const upstream = await fetch(`${getBackendBaseUrl()}/api/jobs/${id}/events`, {
-      method: "GET",
-      headers: {
-        "X-Job-Token": token,
-        Accept: "text/event-stream",
+    const upstream = await fetchBackendWithColdStartRetry(
+      `${getBackendBaseUrl()}/api/jobs/${id}/events`,
+      {
+        method: "GET",
+        headers: {
+          "X-Job-Token": token,
+          Accept: "text/event-stream",
+        },
+        cache: "no-store",
+        timeoutMs: 55000,
+        retryDelayMs: 1500,
+        externalSignal: request.signal,
       },
-      cache: "no-store",
-      signal: request.signal,
-    });
+    );
 
     if (!upstream.ok || !upstream.body) {
       return await forwardBackendError(upstream);

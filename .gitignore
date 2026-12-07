@@ -27,3 +27,6 @@ Thumbs.db
 *.log
 .hallmark/
 .playwright-mcp/
+scripts/*.pid
+scripts/.*.pid
+scripts/.*.log

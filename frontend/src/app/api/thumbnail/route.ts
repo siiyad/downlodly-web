@@ -1,5 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getBackendBaseUrl } from "@/lib/backend";
+import {
+  fetchBackendWithColdStartRetry,
+  getBackendBaseUrl,
+} from "@/lib/backend";
 
 export const dynamic = "force-dynamic";
 
@@ -10,11 +13,13 @@ export async function GET(request: NextRequest): Promise<Response> {
   }
 
   try {
-    const upstream = await fetch(
+    const upstream = await fetchBackendWithColdStartRetry(
       `${getBackendBaseUrl()}/api/thumbnail?url=${encodeURIComponent(rawUrl)}`,
       {
         method: "GET",
-        signal: AbortSignal.timeout(12000),
+        timeoutMs: 12000,
+        retryDelayMs: 1000,
+        externalSignal: request.signal,
       },
     );
 

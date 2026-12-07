@@ -463,9 +463,10 @@ def test_structured_cloud_ip_bot_check_without_stderr_leakage(tmp_path: Path) ->
             res = client.post("/api/probe", json={"url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ"})
             assert res.status_code == 429
             body = res.json()["error"]
-            assert body["code"] == "CLOUD_IP_BOT_CHECK"
-            assert body["title"]
-            assert body["hint"]
+            assert body["code"] == "CLOUD_HOST_RESTRICTED"
+            assert body["title"] == "Host blocks cloud servers"
+            assert "cloud hosting servers" in body["message"]
+            assert "run Downlodly locally" in (body["hint"] or "")
             assert "--cookies-from-browser" not in res.text
             assert "manually pass cook" not in res.text
             assert "yt-dlp" not in res.text
@@ -651,3 +652,106 @@ def test_security_privacy_and_sanitized_errors(tmp_path: Path) -> None:
             assert "Traceback" not in serialized
             assert "FFmpeg" not in serialized
             assert "yt-dlp" not in serialized
+
+
+def test_direct_ffprobe_fast_path_hls_and_mp4(tmp_path: Path) -> None:
+    """Verify open HLS (.m3u8) and direct .mp4 probe via ffprobe without invoking yt-dlp."""
+    settings = Settings(data_dir=tmp_path)
+
+    class FailIfCalledYDL:
+        def __init__(self, _opts):
+            raise AssertionError("yt-dlp should not be invoked for direct media fast-path")
+
+    with patch("app.prober.yt_dlp.YoutubeDL", FailIfCalledYDL):
+        hls_res = _sync_probe(
+            "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8",
+            True,
+            settings,
+        )
+        assert hls_res.source_type == "hls"
+        assert hls_res.duration_seconds and hls_res.duration_seconds > 600
+        assert len(hls_res.formats) >= 3
+        assert all(f.format_id.startswith("ffprobe-h") for f in hls_res.formats)
+
+        mp4_res = _sync_probe(
+            "https://media.w3.org/2010/05/sintel/trailer.mp4",
+            True,
+            settings,
+        )
+        assert mp4_res.source_type == "single"
+        assert mp4_res.duration_seconds and mp4_res.duration_seconds > 40
+        assert len(mp4_res.formats) == 1
+        assert mp4_res.formats[0].format_id == "direct"
+
+
+def test_direct_hls_sample_aes_drm_rejected(tmp_path: Path) -> None:
+    """Verify HLS manifests carrying SAMPLE-AES / FairPlay DRM signaling are rejected."""
+    settings = Settings(data_dir=tmp_path)
+
+    class MockResp:
+        status_code = 200
+        headers = {"content-type": "application/vnd.apple.mpegurl"}
+        text = '#EXTM3U\n#EXT-X-KEY:METHOD=SAMPLE-AES,URI="skd://fairplay"\n'
+
+    class MockClient:
+        def __init__(self, **_kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def head(self, *_args, **_kwargs):
+            return MockResp()
+
+        def get(self, *_args, **_kwargs):
+            return MockResp()
+
+    with patch("app.prober.httpx.Client", MockClient):
+        with pytest.raises(ProbeError) as exc_info:
+            _sync_probe("https://example.com/encrypted/master.m3u8", True, settings)
+        assert exc_info.value.code == "DRM_PROTECTED"
+
+
+def test_cloud_host_restricted_classification_and_proxy_setting(tmp_path: Path) -> None:
+    """Verify HTTP 403/429 cloud blocks map to CLOUD_HOST_RESTRICTED and proxy stays server-only."""
+    from app.errors import classify_media_error
+
+    for raw in (
+        "HTTP Error 403: Forbidden",
+        "ERROR: Sign in to confirm you're not a bot",
+        "HTTP Error 429: Too Many Requests",
+    ):
+        classified = classify_media_error(raw)
+        assert classified.code == "CLOUD_HOST_RESTRICTED"
+        assert classified.title == "Host blocks cloud servers"
+        assert "run Downlodly locally" in (classified.hint or "")
+
+    proxy_secret = "http://proxy-user:proxy-pass@proxy.internal:8888"
+    settings = Settings(data_dir=tmp_path, upstream_proxy=proxy_secret)
+    captured_opts: list[dict] = []
+
+    class CaptureYDL:
+        def __init__(self, opts):
+            captured_opts.append(opts)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def extract_info(self, _url, download=False):
+            return {"title": "Proxied", "formats": []}
+
+    with (
+        patch("app.prober.httpx.Client") as mock_http,
+        patch("app.prober.yt_dlp.YoutubeDL", CaptureYDL),
+    ):
+        mock_http.return_value.__enter__.return_value.head.side_effect = RuntimeError("skip")
+        res = _sync_probe("https://example.com/watch?v=1", False, settings)
+        assert res.title == "Proxied"
+        assert captured_opts[0]["proxy"] == proxy_secret
+        assert proxy_secret not in res.model_dump_json()

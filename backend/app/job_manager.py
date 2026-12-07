@@ -93,13 +93,20 @@ def _sha256_file(path: Path) -> str:
 
 
 def _format_selector_for_request(req: CreateJobRequest) -> str:
+    fmt_id = (req.format_id or "").strip()
     if req.mode == JobMode.AUDIO or req.container in _AUDIO_CONTAINERS:
-        if req.format_id:
-            return f"{req.format_id}/bestaudio/best"
+        if fmt_id and fmt_id != "direct" and not fmt_id.startswith("ffprobe-"):
+            return f"{fmt_id}/bestaudio/best"
         return "bestaudio/best"
 
-    if req.format_id:
-        return f"{req.format_id}+bestaudio/{req.format_id}/bestvideo+bestaudio/best"
+    if fmt_id.startswith("ffprobe-h"):
+        height_part = fmt_id.removeprefix("ffprobe-h")
+        if height_part.isdigit():
+            h = int(height_part)
+            return f"bestvideo[height<={h}]+bestaudio/best[height<={h}]/bestvideo+bestaudio/best"
+
+    if fmt_id and fmt_id != "direct" and not fmt_id.startswith("ffprobe-"):
+        return f"{fmt_id}+bestaudio/{fmt_id}/bestvideo+bestaudio/best"
 
     height_map = {
         "2160p": 2160,
@@ -696,6 +703,8 @@ class JobManager:
                 "writeautomaticsub": req.embed_subtitles,
                 "subtitleslangs": ["en"],
             }
+            if self.settings.clean_upstream_proxy:
+                ydl_opts["proxy"] = self.settings.clean_upstream_proxy
             if has_clip:
                 start_sec = clip_start or 0.0
                 end_sec = clip_end if clip_end is not None else float("inf")

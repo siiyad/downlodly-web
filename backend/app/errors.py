@@ -24,28 +24,31 @@ def classify_media_error(raw_error: Exception | str, context: str = "inspect") -
     raw_text = str(raw_error or "").strip()
     lowered = raw_text.lower()
 
-    # 1. Cloud IP bot-check / rate-limiting
-    bot_markers = (
+    # 1. Cloud datacenter IP block / bot-check / HTTP 429 or 403
+    cloud_block_markers = (
         "confirm you're not a bot",
         "confirm you\u2019re not a bot",
         "confirm you are not a bot",
         "not a bot",
+        "sign in to confirm",
         "http error 429",
         "too many requests",
         "rate limit",
         "rate-limit",
         "captcha",
         "detected unusual traffic",
+        "http error 403",
+        "403 forbidden",
     )
-    if any(marker in lowered for marker in bot_markers):
+    if any(marker in lowered for marker in cloud_block_markers):
         return ClassifiedMediaError(
-            code="CLOUD_IP_BOT_CHECK",
-            title="Upstream rate limit reached",
+            code="CLOUD_HOST_RESTRICTED",
+            title="Host blocks cloud servers",
             message=(
-                "The source host temporarily limited automated requests for this stream. "
-                "Your URL is valid, and nothing was downloaded."
+                "This platform blocks automated requests from cloud hosting servers. "
+                "Your link is valid, and nothing was downloaded."
             ),
-            hint="Wait a moment and try again, or use a direct .mp4 or .m3u8 media URL.",
+            hint="Use a direct .m3u8, .mp4, or open media link on the web app, or run Downlodly locally on your computer.",
             status_code=429,
         )
 
@@ -82,8 +85,6 @@ def classify_media_error(raw_error: Exception | str, context: str = "inspect") -
         "age-restricted",
         "confirm your age",
         "cookies are needed",
-        "http error 403",
-        "403 forbidden",
     )
     if any(marker in lowered for marker in auth_markers):
         return ClassifiedMediaError(

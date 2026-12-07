@@ -42,6 +42,7 @@ interface StreamWorkbenchProps {
   probe: ProbeResponse | null;
   activeJob: JobRecord | null;
   isProbing: boolean;
+  isWakingEngine: boolean;
   isSubmitting: boolean;
   submitError: string | null;
   onStartTransfer: (payload: CreateJobRequest) => Promise<void>;
@@ -135,6 +136,7 @@ export function StreamWorkbench({
   probe,
   activeJob,
   isProbing,
+  isWakingEngine,
   isSubmitting,
   submitError,
   onStartTransfer,
@@ -245,9 +247,15 @@ export function StreamWorkbench({
     return (
       <section
         aria-busy="true"
-        aria-label="Inspecting media stream"
+        aria-live="polite"
+        aria-label={isWakingEngine ? "Waking media engine" : "Inspecting media stream"}
         className="dl-reveal bg-white border border-[#e2e8f0] rounded-2xl p-6 space-y-5 shadow-[0_1px_3px_rgba(15,23,42,0.04)]"
       >
+        {isWakingEngine ? (
+          <p className="text-xs font-medium text-[#475569]">
+            Waking media engine...
+          </p>
+        ) : null}
         <div className="flex flex-col sm:flex-row gap-4">
           <div className="w-full sm:w-44 aspect-video rounded-lg bg-[#f1f5f9] animate-pulse shrink-0" />
           <div className="flex-1 space-y-2.5 pt-1">
@@ -1081,7 +1089,9 @@ export function StreamWorkbench({
             <ArrowDownToLine size={16} aria-hidden="true" />
             <span>
               {isSubmitting
-                ? "Starting..."
+                ? isWakingEngine
+                  ? "Waking media engine..."
+                  : "Starting..."
                 : isPlaylist
                   ? `Download (${selectedPlaylistItems.length})`
                   : "Download"}

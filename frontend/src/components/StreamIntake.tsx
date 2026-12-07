@@ -10,6 +10,7 @@ interface StreamIntakeProps {
   onChangeUrl: (next: string) => void;
   onInspect: (targetUrl: string) => void;
   isProbing: boolean;
+  isWakingEngine: boolean;
   error: StructuredErrorDetail | null;
   onClearError: () => void;
 }
@@ -19,6 +20,7 @@ export function StreamIntake({
   onChangeUrl,
   onInspect,
   isProbing,
+  isWakingEngine,
   error,
   onClearError,
 }: StreamIntakeProps) {
@@ -143,7 +145,7 @@ export function StreamIntake({
             {isProbing ? (
               <>
                 <Loader2 size={15} aria-hidden="true" className="animate-spin" />
-                <span>Fetching...</span>
+                <span>{isWakingEngine ? "Waking media engine..." : "Fetching..."}</span>
               </>
             ) : (
               <span>Fetch</span>
@@ -152,7 +154,7 @@ export function StreamIntake({
         </div>
 
         <p className="text-center text-xs text-[#64748b]">
-          Supports open HLS (.m3u8), MP4, WebM, and audio extraction.
+          Supports open HLS (.m3u8), direct MP4/WebM/audio links, and public non-DRM media.
         </p>
       </form>
 

@@ -38,9 +38,26 @@ export default function HomePage() {
 
   const [activeJob, setActiveJob] = useState<JobRecord | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isWakingEngine, setIsWakingEngine] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
 
   const activeSubRef = useRef<(() => void) | null>(null);
+  const wakingTimerRef = useRef<number | null>(null);
+
+  const stopWakingTimer = useCallback(() => {
+    if (wakingTimerRef.current !== null) {
+      window.clearTimeout(wakingTimerRef.current);
+      wakingTimerRef.current = null;
+    }
+    setIsWakingEngine(false);
+  }, []);
+
+  const startWakingTimer = useCallback(() => {
+    stopWakingTimer();
+    wakingTimerRef.current = window.setTimeout(() => {
+      setIsWakingEngine(true);
+    }, 3500);
+  }, [stopWakingTimer]);
 
   const stopSubscription = useCallback(() => {
     if (activeSubRef.current) {
@@ -55,9 +72,10 @@ export default function HomePage() {
     }, 0);
     return () => {
       window.clearTimeout(timer);
+      stopWakingTimer();
       stopSubscription();
     };
-  }, [stopSubscription]);
+  }, [stopSubscription, stopWakingTimer]);
 
   async function handleInspect(targetUrl: string) {
     stopSubscription();
@@ -65,6 +83,7 @@ export default function HomePage() {
     setIsProbing(true);
     setProbeError(null);
     setSubmitError(null);
+    startWakingTimer();
 
     try {
       const result = await inspectMediaUrl(targetUrl, true);
@@ -81,6 +100,7 @@ export default function HomePage() {
         });
       }
     } finally {
+      stopWakingTimer();
       setIsProbing(false);
     }
   }
@@ -89,6 +109,7 @@ export default function HomePage() {
     setIsSubmitting(true);
     setSubmitError(null);
     stopSubscription();
+    startWakingTimer();
 
     try {
       const created = await createJob(payload);
@@ -150,6 +171,7 @@ export default function HomePage() {
         setSubmitError("Could not start download right now. Please try again.");
       }
     } finally {
+      stopWakingTimer();
       setIsSubmitting(false);
     }
   }
@@ -205,6 +227,7 @@ export default function HomePage() {
             onChangeUrl={setUrlInput}
             onInspect={handleInspect}
             isProbing={isProbing}
+            isWakingEngine={isWakingEngine}
             error={probeError}
             onClearError={() => setProbeError(null)}
           />
@@ -214,6 +237,7 @@ export default function HomePage() {
             probe={probeData}
             activeJob={activeJob}
             isProbing={isProbing}
+            isWakingEngine={isWakingEngine}
             isSubmitting={isSubmitting}
             submitError={submitError}
             onStartTransfer={handleStartTransfer}

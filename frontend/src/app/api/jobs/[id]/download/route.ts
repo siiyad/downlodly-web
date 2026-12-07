@@ -1,6 +1,7 @@
 import { NextRequest } from "next/server";
 import {
   cleanErrorJson,
+  fetchBackendWithColdStartRetry,
   forwardBackendError,
   getBackendBaseUrl,
   isValidJobId,
@@ -28,13 +29,15 @@ export async function GET(
   const suffix = bundle === "zip" ? "?bundle=zip" : "";
 
   try {
-    const upstream = await fetch(
+    const upstream = await fetchBackendWithColdStartRetry(
       `${getBackendBaseUrl()}/api/jobs/${id}/download${suffix}`,
       {
         method: "GET",
         headers: { "X-Job-Token": token },
         cache: "no-store",
-        signal: request.signal,
+        timeoutMs: 30000,
+        retryDelayMs: 1500,
+        externalSignal: request.signal,
       },
     );
 

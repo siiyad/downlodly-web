@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import {
   cleanErrorJson,
+  fetchBackendWithColdStartRetry,
   forwardBackendError,
   getBackendBaseUrl,
   isHttpsRequest,
@@ -36,13 +37,18 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   delete sanitizedBody.cookies_txt;
 
   try {
-    const upstream = await fetch(`${getBackendBaseUrl()}/api/jobs`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(sanitizedBody),
-      cache: "no-store",
-      signal: AbortSignal.timeout(25000),
-    });
+    const upstream = await fetchBackendWithColdStartRetry(
+      `${getBackendBaseUrl()}/api/jobs`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(sanitizedBody),
+        cache: "no-store",
+        timeoutMs: 22000,
+        retryDelayMs: 2000,
+        externalSignal: request.signal,
+      },
+    );
 
     if (!upstream.ok) {
       return await forwardBackendError(upstream);

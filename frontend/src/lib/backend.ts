@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 
 const JOB_ID_RE = /^[a-f0-9]{12,32}$/;
+const RETRYABLE_STATUSES = new Set([502, 503, 504]);
 
 export function getBackendBaseUrl(): string {
   const raw = process.env.DOWNLODLY_API_URL?.trim();
@@ -38,6 +39,61 @@ export function isHttpsRequest(request: NextRequest): boolean {
     return forwardedProto.split(",")[0].trim().toLowerCase() === "https";
   }
   return request.nextUrl.protocol === "https:";
+}
+
+export async function fetchBackendWithColdStartRetry(
+  url: string,
+  options: RequestInit & {
+    timeoutMs?: number;
+    retryDelayMs?: number;
+    externalSignal?: AbortSignal;
+  } = {},
+): Promise<Response> {
+  const {
+    timeoutMs = 25000,
+    retryDelayMs = 2000,
+    externalSignal,
+    ...fetchInit
+  } = options;
+
+  const attempt = async (ms: number): Promise<Response> => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), ms);
+    const onExternalAbort = () => controller.abort();
+    if (externalSignal) {
+      if (externalSignal.aborted) controller.abort();
+      else externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+    }
+    try {
+      return await fetch(url, {
+        ...fetchInit,
+        signal: controller.signal,
+      });
+    } finally {
+      clearTimeout(timer);
+      if (externalSignal) {
+        externalSignal.removeEventListener("abort", onExternalAbort);
+      }
+    }
+  };
+
+  try {
+    const first = await attempt(timeoutMs);
+    if (!RETRYABLE_STATUSES.has(first.status) || externalSignal?.aborted) {
+      return first;
+    }
+    await first.body?.cancel().catch(() => undefined);
+  } catch (err) {
+    if (externalSignal?.aborted) {
+      throw err;
+    }
+  }
+
+  await new Promise<void>((resolve) => setTimeout(resolve, retryDelayMs));
+  if (externalSignal?.aborted) {
+    throw new DOMException("Aborted", "AbortError");
+  }
+  return await attempt(Math.max(timeoutMs, 30000));
 }
 
 export function cleanErrorJson(

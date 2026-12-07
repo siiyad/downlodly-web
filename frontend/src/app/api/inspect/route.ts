@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import {
   cleanErrorJson,
+  fetchBackendWithColdStartRetry,
   forwardBackendError,
   getBackendBaseUrl,
 } from "@/lib/backend";
@@ -32,16 +33,21 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   }
 
   try {
-    const upstream = await fetch(`${getBackendBaseUrl()}/api/probe`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        url: parsed.url.trim(),
-        include_playlist: parsed.include_playlist !== false,
-      }),
-      cache: "no-store",
-      signal: AbortSignal.timeout(45000),
-    });
+    const upstream = await fetchBackendWithColdStartRetry(
+      `${getBackendBaseUrl()}/api/probe`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          url: parsed.url.trim(),
+          include_playlist: parsed.include_playlist !== false,
+        }),
+        cache: "no-store",
+        timeoutMs: 26000,
+        retryDelayMs: 2000,
+        externalSignal: request.signal,
+      },
+    );
 
     if (!upstream.ok) {
       return await forwardBackendError(upstream);

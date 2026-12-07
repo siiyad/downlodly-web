@@ -1,30 +1,40 @@
 # Downlodly Web
 
-A minimalist, light-only web utility for inspecting, converting, trimming, tagging, and downloading **open, non-DRM media streams** (HLS `.m3u8` streams, public videos, playlists, and audio extraction).
+A minimalist, light-only web utility for inspecting, converting, trimming, tagging, and downloading **open, non-DRM media streams** (HLS `.m3u8` streams, direct MP4/WebM/audio links, playlists, and public media).
 
 ## Architecture
 
 ```text
 downlodly-web/
 ├── frontend/          # Next.js 16 (App Router, TypeScript, Tailwind CSS) + Server API Proxy
-├── backend/           # Python 3.12 FastAPI + yt-dlp + FFmpeg + mutagen (Dockerized)
+├── backend/           # Python 3.12 FastAPI + FFprobe/FFmpeg + yt-dlp + Deno + mutagen
+├── scripts/           # Windows one-click local launcher (start-downlodly.bat / stop-downlodly.bat)
 ├── docker-compose.yml # Local full-stack runner
 └── render.yaml        # Backend Docker service spec
 ```
 
-- All browser API requests go strictly through Next.js server-side proxy routes (`/api/inspect`, `/api/jobs`, `/api/jobs/[id]/events`, `/api/jobs/[id]/download`, `/api/thumbnail`) configured via the server-only `DOWNLODLY_API_URL` environment variable.
-- Every download job is isolated with a high-entropy per-job token (`HttpOnly` cookie on the frontend proxy + `X-Job-Token` verification on the backend). Global job listing is disabled (`403`), and `/api/health` returns only `{"status": "ok"}`.
+- Browser requests go strictly through Next.js server-side proxy routes (`/api/inspect`, `/api/jobs`, `/api/jobs/[id]/events`, `/api/jobs/[id]/download`, `/api/thumbnail`) configured via server-only `DOWNLODLY_API_URL`.
+- Direct open HLS (`.m3u8`) and media files are inspected via an `ffprobe` fast-path before falling back to `yt-dlp`.
+- Every download job is isolated with a per-job token (`HttpOnly` cookie on the frontend proxy + `X-Job-Token` verification on the backend), global job listing is disabled (`403`), and `/api/health` returns only `{"status": "ok"}`.
 
-## Local Development
+## Run Locally (One Click)
 
-### Option 1: Docker Compose
+On Windows, double-click [scripts/start-downlodly.bat](scripts/start-downlodly.bat):
+- Automatically creates `backend/.venv` and installs missing dependencies on first run.
+- Starts the local backend (`127.0.0.1:8000`) and frontend (`http://localhost:3000`) in hidden background windows.
+- Waits for both health checks and opens `http://localhost:3000` in your browser.
+- Run [scripts/stop-downlodly.bat](scripts/stop-downlodly.bat) to shut down both local servers cleanly.
+
+## Manual / Docker Development
+
+### Docker Compose
 ```bash
 docker compose up --build
 ```
 - Frontend: `http://127.0.0.1:3000`
 - Backend health: `http://127.0.0.1:8000/api/health`
 
-### Option 2: Run Natively
+### Native Commands
 1. **Backend** (Python 3.12+ and `ffmpeg` on `PATH`):
    ```bash
    cd backend
