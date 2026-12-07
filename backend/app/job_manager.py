@@ -185,19 +185,20 @@ def _run_ffmpeg_convert(
                 cmd.extend(["-c:v", "copy", "-c:a", "aac", "-b:a", audio_bitrate, "-movflags", "+faststart"])
             else:
                 cmd.extend([
-                    "-c:v", "libx264", "-preset", "veryfast", "-crf", "21",
+                    "-threads", "1",
+                    "-c:v", "libx264", "-preset", "superfast", "-crf", "22",
                     "-c:a", "aac", "-b:a", audio_bitrate, "-movflags", "+faststart",
                 ])
         elif container == ContainerFormat.MKV:
             if not needs_reencode:
                 cmd.extend(["-c", "copy"])
             else:
-                cmd.extend(["-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-c:a", "aac", "-b:a", audio_bitrate])
+                cmd.extend(["-threads", "1", "-c:v", "libx264", "-preset", "superfast", "-crf", "22", "-c:a", "aac", "-b:a", audio_bitrate])
         elif container == ContainerFormat.WEBM:
             if same_container and not needs_reencode:
                 cmd.extend(["-c", "copy"])
             else:
-                cmd.extend(["-c:v", "libvpx-vp9", "-crf", "30", "-b:v", "0", "-c:a", "libopus", "-b:a", audio_bitrate])
+                cmd.extend(["-threads", "1", "-c:v", "libvpx-vp9", "-crf", "30", "-b:v", "0", "-c:a", "libopus", "-b:a", audio_bitrate])
 
     for key in ("title", "artist", "album", "genre"):
         val = tags.get(key)
@@ -622,6 +623,7 @@ class JobManager:
                     self._append_log(job, f"[{item_pos + 1}/{total_items}] Download finished, preparing conversion.")
                     self._emit_from_thread(job)
 
+            has_clip = clip_start is not None or clip_end is not None
             ydl_opts: dict[str, Any] = {
                 "quiet": True,
                 "no_warnings": True,
@@ -637,6 +639,13 @@ class JobManager:
                 "writeautomaticsub": req.embed_subtitles,
                 "subtitleslangs": ["en"],
             }
+            if has_clip:
+                start_sec = clip_start or 0.0
+                end_sec = clip_end if clip_end is not None else float("inf")
+                ydl_opts["download_ranges"] = yt_dlp.utils.download_range_func(
+                    None, [(start_sec, end_sec)]
+                )
+                ydl_opts["force_keyframes_at_cuts"] = False
 
             try:
                 with temporary_cookies_file(cookies_txt) as cookie_path:
@@ -718,13 +727,39 @@ class JobManager:
             used_relpaths.add(rel_str)
 
             dest_file = safe_resolve_under(output_dir, rel_str)
+            eff_start = clip_start
+            eff_end = clip_end
+            if has_clip and clip_end is not None:
+                # If yt-dlp download_ranges already trimmed the downloaded segment, remux without re-encoding
+                expected_len = max(0.5, clip_end - (clip_start or 0.0))
+                try:
+                    dur_out = subprocess.check_output(
+                        [
+                            "ffprobe",
+                            "-v",
+                            "error",
+                            "-show_entries",
+                            "format=duration",
+                            "-of",
+                            "default=noprint_wrappers=1:nokey=1",
+                            str(source_file),
+                        ],
+                        text=True,
+                        timeout=5,
+                    ).strip()
+                    if dur_out and float(dur_out) <= expected_len + 8.0:
+                        eff_start = None
+                        eff_end = None
+                except Exception:
+                    pass
+
             _run_ffmpeg_convert(
                 source_path=source_file,
                 dest_path=dest_file,
                 container=req.container,
                 audio_bitrate=req.audio_bitrate,
-                clip_start=clip_start,
-                clip_end=clip_end,
+                clip_start=eff_start,
+                clip_end=eff_end,
                 tags=meta_dict,
                 cancel_event=cancel_event,
             )

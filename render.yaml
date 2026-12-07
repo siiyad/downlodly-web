@@ -16,6 +16,6 @@ services:
       - key: DOWNLODLY_CORS_ORIGIN_REGEX
         value: ^https://[a-zA-Z0-9-]+\.vercel\.app$
       - key: DOWNLODLY_MAX_CONCURRENT_JOBS
-        value: "2"
+        value: "1"
       - key: DOWNLODLY_JOB_TTL_SECONDS
         value: "7200"
