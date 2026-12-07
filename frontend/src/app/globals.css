@@ -1,6 +1,6 @@
-@import url("./tokens.css");
-@import url("./base.css");
 @import "tailwindcss";
+@import "./tokens.css";
+@import "./base.css";
 
 @keyframes dl-reveal {
   from {
