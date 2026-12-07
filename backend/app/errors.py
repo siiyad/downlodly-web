@@ -24,7 +24,7 @@ def classify_media_error(raw_error: Exception | str, context: str = "inspect") -
     raw_text = str(raw_error or "").strip()
     lowered = raw_text.lower()
 
-    # 1. Cloud datacenter IP block / bot-check / HTTP 429 or 403
+    # 1. Cloud datacenter IP block / bot-check / login wall (e.g. YouTube, Instagram)
     cloud_block_markers = (
         "confirm you're not a bot",
         "confirm you\u2019re not a bot",
@@ -39,16 +39,26 @@ def classify_media_error(raw_error: Exception | str, context: str = "inspect") -
         "detected unusual traffic",
         "http error 403",
         "403 forbidden",
+        "login required",
+        "sign in to view",
+        "sign in if you've been granted access",
+        "following this account",
+        "cookies are needed",
+        "empty media response",
+        "redirected to login",
+        "checkpoint_required",
+        "not granting access",
+        "restricted profile",
     )
     if any(marker in lowered for marker in cloud_block_markers):
         return ClassifiedMediaError(
             code="CLOUD_HOST_RESTRICTED",
-            title="Host blocks cloud servers",
+            title="Platform requires sign-in or blocks cloud servers",
             message=(
-                "This platform blocks automated requests from cloud hosting servers. "
+                "This platform requires an authenticated session or blocks automated requests from cloud hosting servers. "
                 "Your link is valid, and nothing was downloaded."
             ),
-            hint="Use a direct .m3u8, .mp4, or open media link on the web app, or run Downlodly locally on your computer.",
+            hint="Open direct links (.m3u8, .mp4, audio, images) work online, while login-walled links require local access.",
             status_code=429,
         )
 
@@ -73,18 +83,13 @@ def classify_media_error(raw_error: Exception | str, context: str = "inspect") -
             status_code=422,
         )
 
-    # 3. Private / login-gated / age-restricted content
+    # 3. Private / members-only / age-restricted content
     auth_markers = (
         "private video",
         "members-only",
         "members only",
-        "login required",
-        "sign in to view",
-        "sign in if you've been granted access",
-        "following this account",
         "age-restricted",
         "confirm your age",
-        "cookies are needed",
     )
     if any(marker in lowered for marker in auth_markers):
         return ClassifiedMediaError(

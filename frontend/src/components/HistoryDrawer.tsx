@@ -94,7 +94,7 @@ export function HistoryDrawer({
                 No saved history yet
               </p>
               <p className="text-xs text-[#64748b] max-w-[26ch]">
-                Your completed downloads from this browser appear here.
+                Recent downloads saved in this browser appear here as metadata only.
               </p>
             </div>
           ) : (
@@ -143,7 +143,7 @@ export function HistoryDrawer({
                     ) : (
                       <span className="inline-block text-xs text-[#64748b]">
                         {item.status === "completed"
-                          ? "Saved earlier"
+                          ? "Saved to device"
                           : item.status === "failed"
                             ? "Failed"
                             : "Cancelled"}

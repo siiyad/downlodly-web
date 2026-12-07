@@ -61,19 +61,51 @@ export interface SuggestedMetadata {
   genre: string;
 }
 
+export type ImageFormatOption = "original" | "png" | "jpg" | "webp";
+
+export interface ImageInfo {
+  width: number | null;
+  height: number | null;
+  original_format: string;
+  filesize_bytes: number | null;
+  preview_url: string | null;
+  output_formats: string[];
+  resize_presets: string[];
+}
+
 export interface ProbeResponse {
-  source_type: "single" | "hls" | "playlist" | string;
+  source_type: "single" | "hls" | "playlist" | "audio" | "image" | string;
   url: string;
   webpage_url: string;
   title: string;
   uploader: string;
   duration_seconds: number | null;
   thumbnail_url: string | null;
+  image_info?: ImageInfo | null;
   is_live: boolean;
   has_subtitles: boolean;
   formats: MediaFormatOption[];
   entries: PlaylistEntryItem[];
   suggested_metadata: SuggestedMetadata;
+}
+
+export type StreamDownloadKind = "image" | "direct" | "audio" | "video";
+
+export interface StreamDownloadRequest {
+  url: string;
+  kind: StreamDownloadKind;
+  image_format?: ImageFormatOption;
+  image_quality?: number;
+  image_max_width?: number | null;
+  container?: ContainerFormat;
+  audio_bitrate?: "320k" | "256k" | "192k" | "128k";
+  format_id?: string | null;
+  quality_preset?: string;
+  title?: string;
+  artist?: string;
+  album?: string;
+  year?: string;
+  genre?: string;
 }
 
 export interface OrganizationConfig {
@@ -138,7 +170,7 @@ export interface JobRecord {
   job_id: string;
   status: JobStage;
   mode: JobMode;
-  container: ContainerFormat;
+  container: string;
   title: string;
   percent: number;
   speed_bps: number | null;
@@ -158,6 +190,7 @@ export interface JobRecord {
   expires_at: string;
   organization_template: string;
   fromLocalHistory?: boolean;
+  consumed?: boolean;
 }
 
 export interface APIErrorPayload {
@@ -168,4 +201,18 @@ export interface APIErrorPayload {
     hint?: string | null;
   };
   detail?: string;
+}
+
+export type JobDeliveryStatus = "idle" | "saving" | "saved" | "expired" | "error";
+
+export interface DirectStreamState {
+  id: string;
+  title: string;
+  formatLabel: string;
+  container: string;
+  status: "streaming" | "completed" | "failed" | "cancelled";
+  loadedBytes: number;
+  totalBytes: number | null;
+  filename?: string;
+  error?: StructuredErrorDetail | null;
 }

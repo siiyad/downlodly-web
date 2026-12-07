@@ -13,6 +13,7 @@ import secrets
 import shutil
 import subprocess
 import threading
+import time
 import uuid
 import zipfile
 from datetime import datetime, timedelta, timezone
@@ -46,6 +47,10 @@ from app.tagger import embed_media_metadata, format_ffmpeg_time, parse_timestamp
 
 class JobCancelledError(Exception):
     """Raised when a user cancels an active job."""
+
+
+class LinkAlreadyConsumedError(RuntimeError):
+    """Raised when a single-use download token has already been consumed."""
 
 
 class ClassifiedJobError(RuntimeError):
@@ -258,6 +263,8 @@ class JobManager:
         self.settings = settings
         self.jobs: dict[str, JobRecord] = {}
         self._job_token_hashes: dict[str, str] = {}
+        self._consumed_tokens: dict[str, tuple[str, float]] = {}
+        self._consume_lock = threading.Lock()
         self._cancel_events: dict[str, threading.Event] = {}
         self._subscribers: dict[str, list[asyncio.Queue[dict[str, Any]]]] = {}
         self._semaphore = asyncio.Semaphore(settings.max_concurrent_jobs)
@@ -444,7 +451,7 @@ class JobManager:
             )
 
         job_id = uuid.uuid4().hex[:12]
-        access_token = secrets.token_urlsafe(24)
+        access_token = secrets.token_urlsafe(32)
         token_hash = hashlib.sha256(access_token.encode("utf-8")).hexdigest()
         now = _utc_now()
         job = JobRecord(
@@ -541,11 +548,53 @@ class JobManager:
         mime = _MIME_OVERRIDES.get(ext) or mimetypes.guess_type(target.name)[0] or "application/octet-stream"
         return target, target.name, mime
 
+    def consume_download_target(
+        self,
+        job_id: str,
+        token: str | None,
+        force_zip: bool = False,
+    ) -> tuple[Path, str, str]:
+        """Atomically claim a single-use download target, failing with 410-eligible error if already consumed."""
+        if not token or not _JOB_ID_PATTERN.fullmatch(job_id):
+            raise PermissionError("Missing or invalid download token.")
+
+        provided_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+        with self._consume_lock:
+            consumed = self._consumed_tokens.get(job_id)
+            if consumed is not None:
+                consumed_hash, _ = consumed
+                if hmac.compare_digest(consumed_hash, provided_hash):
+                    raise LinkAlreadyConsumedError(
+                        "This one-time download link has already been used and deleted from the server."
+                    )
+                raise PermissionError("Missing or invalid download token.")
+
+            expected_hash = self._job_token_hashes.get(job_id)
+            if not expected_hash or not hmac.compare_digest(expected_hash, provided_hash):
+                raise PermissionError("Missing or invalid download token.")
+
+            target = self.get_download_target(job_id, force_zip=force_zip)
+            if target is None or not target[0].is_file():
+                raise FileNotFoundError("Job output file not found.")
+
+            self._consumed_tokens[job_id] = (
+                expected_hash,
+                time.monotonic() + max(self.settings.job_ttl_seconds, 600),
+            )
+            return target
+
     async def cleanup_expired_jobs(self) -> int:
         now = _utc_now()
         expired_ids = [jid for jid, job in self.jobs.items() if job.expires_at < now]
         for jid in expired_ids:
             self.delete_job(jid)
+        mono_now = time.monotonic()
+        with self._consume_lock:
+            stale_tokens = [
+                jid for jid, (_, exp) in self._consumed_tokens.items() if exp < mono_now
+            ]
+            for jid in stale_tokens:
+                self._consumed_tokens.pop(jid, None)
         return len(expired_ids)
 
     async def _run_job_task(

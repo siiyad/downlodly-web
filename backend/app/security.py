@@ -10,7 +10,9 @@ import socket
 import tempfile
 from pathlib import Path, PurePosixPath
 from typing import Iterator
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
+
+import httpx
 
 
 class UnsafeURLError(ValueError):
@@ -226,3 +228,98 @@ def temporary_cookies_file(cookies_txt: str | None) -> Iterator[Path | None]:
                 tmp_path.unlink(missing_ok=True)
             except OSError:
                 pass
+
+
+def fetch_safe_head_sync(
+    url: str,
+    *,
+    timeout: float = 6.0,
+    proxy: str | None = None,
+    max_redirects: int = 4,
+) -> tuple[str, int, dict[str, str]]:
+    """Follow up to *max_redirects* hops while validating every target against SSRF."""
+    current = validate_external_url(url)
+    headers = {"User-Agent": "Downlodly/1.0"}
+
+    with httpx.Client(timeout=timeout, follow_redirects=False, proxy=proxy) as client:
+        for _ in range(max_redirects + 1):
+            resp = client.head(current, headers=headers)
+            if resp.status_code in (405, 501):
+                with client.stream("GET", current, headers=headers) as stream_resp:
+                    if stream_resp.status_code in (301, 302, 303, 307, 308):
+                        loc = stream_resp.headers.get("location")
+                        if not loc:
+                            return current, stream_resp.status_code, dict(stream_resp.headers)
+                        current = validate_external_url(urljoin(current, loc))
+                        continue
+                    return current, stream_resp.status_code, dict(stream_resp.headers)
+
+            if resp.status_code in (301, 302, 303, 307, 308):
+                loc = resp.headers.get("location")
+                if not loc:
+                    return current, resp.status_code, dict(resp.headers)
+                current = validate_external_url(urljoin(current, loc))
+                continue
+
+            return current, resp.status_code, dict(resp.headers)
+
+    raise UnsafeURLError("Too many HTTP redirects.")
+
+
+def fetch_safe_bytes_sync(
+    url: str,
+    *,
+    max_bytes: int = 25 * 1024 * 1024,
+    timeout: float = 12.0,
+    proxy: str | None = None,
+    max_redirects: int = 4,
+) -> tuple[str, int, dict[str, str], bytes]:
+    """Download up to *max_bytes* in memory while enforcing SSRF checks on every redirect."""
+    current = validate_external_url(url)
+    headers = {"User-Agent": "Downlodly/1.0"}
+
+    with httpx.Client(timeout=timeout, follow_redirects=False, proxy=proxy) as client:
+        for _ in range(max_redirects + 1):
+            with client.stream("GET", current, headers=headers) as resp:
+                if resp.status_code in (301, 302, 303, 307, 308):
+                    loc = resp.headers.get("location")
+                    if not loc:
+                        return current, resp.status_code, dict(resp.headers), b""
+                    current = validate_external_url(urljoin(current, loc))
+                    continue
+
+                buf = bytearray()
+                for chunk in resp.iter_bytes(65536):
+                    buf.extend(chunk)
+                    if len(buf) > max_bytes:
+                        raise ValueError("Remote media exceeds the 25 MB limit.")
+                return current, resp.status_code, dict(resp.headers), bytes(buf)
+
+    raise UnsafeURLError("Too many HTTP redirects.")
+
+
+async def resolve_safe_redirect_async(
+    url: str,
+    client: httpx.AsyncClient,
+    *,
+    method: str = "GET",
+    headers: dict[str, str] | None = None,
+    max_redirects: int = 4,
+) -> tuple[str, httpx.Response]:
+    """Resolve redirects manually with an async client, validating every hop."""
+    current = validate_external_url(url)
+    req_headers = {"User-Agent": "Downlodly/1.0", **(headers or {})}
+
+    for _ in range(max_redirects + 1):
+        req = client.build_request(method, current, headers=req_headers)
+        resp = await client.send(req, stream=True)
+        if resp.status_code in (301, 302, 303, 307, 308):
+            loc = resp.headers.get("location")
+            await resp.aclose()
+            if not loc:
+                raise UnsafeURLError("Redirect target is missing.")
+            current = validate_external_url(urljoin(current, loc))
+            continue
+        return current, resp
+
+    raise UnsafeURLError("Too many HTTP redirects.")

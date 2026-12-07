@@ -9,14 +9,12 @@ import {
   Film,
   FolderOutput,
   Headphones,
+  Image as ImageIcon,
+  Loader2,
   RotateCcw,
 } from "lucide-react";
 import { useMemo, useState, type FormEvent, type KeyboardEvent } from "react";
-import {
-  getDownloadUrl,
-  getSingleFileUrl,
-  getThumbnailProxyUrl,
-} from "@/lib/api";
+import { getSingleFileUrl, getThumbnailProxyUrl } from "@/lib/api";
 import {
   FOLDER_PRESETS,
   extractSourceDomain,
@@ -31,26 +29,39 @@ import {
 import type {
   ContainerFormat,
   CreateJobRequest,
+  DirectStreamState,
+  ImageFormatOption,
+  JobDeliveryStatus,
   JobMode,
   JobRecord,
   JobStage,
   MediaFormatOption,
   ProbeResponse,
+  StreamDownloadRequest,
 } from "@/lib/types";
 
 interface StreamWorkbenchProps {
   probe: ProbeResponse | null;
   activeJob: JobRecord | null;
+  jobDeliveryStatus: JobDeliveryStatus;
+  jobDeliveryMessage: string | null;
+  directStream: DirectStreamState | null;
   isProbing: boolean;
   isWakingEngine: boolean;
   isSubmitting: boolean;
   submitError: string | null;
   onStartTransfer: (payload: CreateJobRequest) => Promise<void>;
+  onStartStreamDownload: (
+    payload: StreamDownloadRequest,
+    meta: { title: string; container: string; formatLabel: string },
+  ) => Promise<void>;
+  onDownloadJobNow: (job: JobRecord) => Promise<void>;
+  onCancelDirectStream: () => void;
   onCancelJob: (jobId: string) => Promise<void>;
   onResetJobView: () => void;
 }
 
-type MediaTab = "video" | "audio";
+type MediaTab = "video" | "audio" | "image" | "cover";
 
 const VIDEO_CONTAINERS: ReadonlyArray<{ id: ContainerFormat; label: string }> = [
   { id: "mp4", label: "MP4" },
@@ -76,6 +87,30 @@ const BITRATES: ReadonlyArray<"320k" | "256k" | "192k" | "128k"> = [
   "256k",
   "192k",
   "128k",
+];
+
+const IMAGE_FORMAT_META: ReadonlyArray<{
+  id: ImageFormatOption;
+  label: string;
+  note: string;
+}> = [
+  { id: "original", label: "Original", note: "Keep source format & pixels" },
+  { id: "png", label: "PNG", note: "Lossless sharp graphics" },
+  { id: "jpg", label: "JPG", note: "Compact universal photo" },
+  { id: "webp", label: "WebP", note: "High-efficiency modern web" },
+];
+
+const JPG_QUALITIES = [95, 85, 75] as const;
+const WEBP_QUALITIES = [90, 80] as const;
+
+const RESIZE_PRESETS: ReadonlyArray<{
+  id: string;
+  label: string;
+  width: number | null;
+}> = [
+  { id: "original", label: "Original size", width: null },
+  { id: "1920", label: "1920px wide", width: 1920 },
+  { id: "1080", label: "1080px wide", width: 1080 },
 ];
 
 function mapStageLabel(stage: JobStage): string {
@@ -132,31 +167,73 @@ function formatSizeOrBitrate(fmt: MediaFormatOption): string {
   return fmt.ext.toUpperCase();
 }
 
+function sourceTypeBadge(probe: ProbeResponse): string {
+  switch (probe.source_type) {
+    case "image":
+      return "Image";
+    case "audio":
+      return "Audio";
+    case "hls":
+      return "HLS";
+    case "playlist":
+      return "Playlist";
+    default:
+      return "Video";
+  }
+}
+
 export function StreamWorkbench({
   probe,
   activeJob,
+  jobDeliveryStatus,
+  jobDeliveryMessage,
+  directStream,
   isProbing,
   isWakingEngine,
   isSubmitting,
   submitError,
   onStartTransfer,
+  onStartStreamDownload,
+  onDownloadJobNow,
+  onCancelDirectStream,
   onCancelJob,
   onResetJobView,
 }: StreamWorkbenchProps) {
-  const [mediaTab, setMediaTab] = useState<MediaTab>("video");
+  const isImageSource = probe?.source_type === "image";
+  const isAudioSource = probe?.source_type === "audio";
+
+  const initialTab: MediaTab = isImageSource
+    ? "image"
+    : isAudioSource
+      ? "audio"
+      : "video";
+
+  const [mediaTab, setMediaTab] = useState<MediaTab>(initialTab);
   const [mode, setMode] = useState<JobMode>(
-    probe?.source_type === "hls" ? "hls_remux" : "video",
+    probe?.source_type === "hls"
+      ? "hls_remux"
+      : isAudioSource
+        ? "audio"
+        : "video",
   );
-  const [container, setContainer] = useState<ContainerFormat>("mp4");
+  const [container, setContainer] = useState<ContainerFormat>(
+    isAudioSource ? "mp3" : "mp4",
+  );
   const [qualityPreset, setQualityPreset] = useState("best");
   const [selectedFormatId, setSelectedFormatId] = useState<string>("");
   const [audioBitrate, setAudioBitrate] = useState<"320k" | "256k" | "192k" | "128k">("320k");
+
+  const [imageFormat, setImageFormat] = useState<ImageFormatOption>(
+    isImageSource ? "original" : "png",
+  );
+  const [imageQuality, setImageQuality] = useState<number>(90);
+  const [imageMaxWidth, setImageMaxWidth] = useState<number | null>(null);
 
   const [optionsOpen, setOptionsOpen] = useState(false);
   const [clipStart, setClipStart] = useState("");
   const [clipEnd, setClipEnd] = useState("");
   const [embedMetadata, setEmbedMetadata] = useState(true);
-  const [embedThumbnail, setEmbedThumbnail] = useState(true);
+  const [embedThumbnail, setEmbedThumbnail] = useState(false);
   const [embedSubtitles, setEmbedSubtitles] = useState(false);
 
   const [folderPreset, setFolderPreset] = useState(
@@ -174,6 +251,15 @@ export function StreamWorkbench({
   const [folderSaveNote, setFolderSaveNote] = useState<string | null>(null);
 
   const canPickFolder = supportsDirectoryPicker();
+
+  const availableTabs = useMemo<MediaTab[]>(() => {
+    if (!probe) return [];
+    if (probe.source_type === "image") return ["image"];
+    if (probe.source_type === "audio") {
+      return probe.thumbnail_url ? ["audio", "cover"] : ["audio"];
+    }
+    return probe.thumbnail_url ? ["video", "audio", "cover"] : ["video", "audio"];
+  }, [probe]);
 
   const videoQualityOptions = useMemo(() => {
     if (!probe) return [];
@@ -197,6 +283,32 @@ export function StreamWorkbench({
       .slice(0, 5);
   }, [probe]);
 
+  const allowedImageFormats = useMemo<ImageFormatOption[]>(() => {
+    if (mediaTab === "cover") return ["png", "jpg", "webp"];
+    const listed = probe?.image_info?.output_formats;
+    if (listed && listed.length > 0) {
+      return listed.filter((f): f is ImageFormatOption =>
+        f === "original" || f === "png" || f === "jpg" || f === "webp",
+      );
+    }
+    return ["original", "png", "jpg", "webp"];
+  }, [mediaTab, probe]);
+
+  const activeImageFormat: ImageFormatOption = allowedImageFormats.includes(imageFormat)
+    ? imageFormat
+    : (allowedImageFormats[0] ?? "png");
+
+  const activeImageQuality =
+    activeImageFormat === "jpg"
+      ? (JPG_QUALITIES.includes(imageQuality as 95 | 85 | 75) ? imageQuality : 85)
+      : activeImageFormat === "webp"
+        ? (WEBP_QUALITIES.includes(imageQuality as 90 | 80) ? imageQuality : 90)
+        : 90;
+
+  const canResizeImage =
+    mediaTab === "cover" ||
+    (probe?.image_info?.resize_presets ? probe.image_info.resize_presets.length > 1 : true);
+
   function switchTab(next: MediaTab) {
     setMediaTab(next);
     if (next === "video") {
@@ -204,19 +316,29 @@ export function StreamWorkbench({
       if (!VIDEO_CONTAINERS.some((c) => c.id === container)) {
         setContainer("mp4");
       }
-    } else {
+    } else if (next === "audio") {
       setMode("audio");
       setSelectedFormatId("");
       if (!AUDIO_FORMATS.some((c) => c.id === container)) {
         setContainer("mp3");
       }
+    } else if (next === "cover") {
+      if (imageFormat === "original") {
+        setImageFormat("png");
+      }
     }
   }
 
   function handleTabKeyDown(e: KeyboardEvent<HTMLButtonElement>) {
-    if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+    if (availableTabs.length <= 1) return;
+    const idx = availableTabs.indexOf(mediaTab);
+    if (idx === -1) return;
+    if (e.key === "ArrowRight") {
       e.preventDefault();
-      switchTab(mediaTab === "video" ? "audio" : "video");
+      switchTab(availableTabs[(idx + 1) % availableTabs.length]);
+    } else if (e.key === "ArrowLeft") {
+      e.preventDefault();
+      switchTab(availableTabs[(idx - 1 + availableTabs.length) % availableTabs.length]);
     }
   }
 
@@ -248,7 +370,7 @@ export function StreamWorkbench({
       <section
         aria-busy="true"
         aria-live="polite"
-        aria-label={isWakingEngine ? "Waking media engine" : "Inspecting media stream"}
+        aria-label={isWakingEngine ? "Waking media engine" : "Inspecting media"}
         className="dl-reveal bg-white border border-[#e2e8f0] rounded-2xl p-6 space-y-5 shadow-[0_1px_3px_rgba(15,23,42,0.04)]"
       >
         {isWakingEngine ? (
@@ -271,12 +393,170 @@ export function StreamWorkbench({
     );
   }
 
-  // Processing / Ready state
+  // Mode A: Direct Zero-Disk Stream Progress Card
+  if (directStream) {
+    const streaming = directStream.status === "streaming";
+    const completed = directStream.status === "completed";
+    const failed = directStream.status === "failed";
+    const cancelled = directStream.status === "cancelled";
+
+    const hasKnownTotal = Boolean(directStream.totalBytes && directStream.totalBytes > 0);
+    const percent = hasKnownTotal
+      ? Math.min(100, Math.round((directStream.loadedBytes / directStream.totalBytes!) * 100))
+      : completed
+        ? 100
+        : 0;
+
+    const badgeText = completed
+      ? "Saved"
+      : failed
+        ? "Failed"
+        : cancelled
+          ? "Cancelled"
+          : "Streaming";
+
+    const badgeClasses = completed
+      ? "bg-[#f0fdf4] text-[#15803d] border-[#bbf7d0]"
+      : failed
+        ? "bg-[#fef2f2] text-[#b91c1c] border-[#fecaca]"
+        : cancelled
+          ? "bg-[#f8fafc] text-[#475569] border-[#e2e8f0]"
+          : "bg-[#eff6ff] text-[#1d4ed8] border-[#bfdbfe]";
+
+    return (
+      <section
+        aria-live="polite"
+        aria-labelledby="direct-stream-title"
+        className="dl-reveal bg-white border border-[#e2e8f0] rounded-2xl shadow-[0_1px_3px_rgba(15,23,42,0.04)] overflow-hidden"
+      >
+        <div className="p-5 sm:p-6 space-y-5">
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0 space-y-1">
+              <h2
+                id="direct-stream-title"
+                className="text-base sm:text-lg font-semibold text-[#0f172a] break-words"
+              >
+                {directStream.title}
+              </h2>
+              <p className="text-xs text-[#64748b] font-mono tabular-nums">
+                {directStream.formatLabel}
+                {directStream.loadedBytes > 0
+                  ? ` · ${formatBytes(directStream.loadedBytes)}`
+                  : ""}
+              </p>
+            </div>
+
+            <span
+              className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium border shrink-0 ${badgeClasses}`}
+            >
+              {badgeText}
+            </span>
+          </div>
+
+          <div className="space-y-2">
+            <div
+              className="w-full h-2 rounded-full bg-[#e2e8f0] overflow-hidden"
+              role="progressbar"
+              aria-valuenow={hasKnownTotal || completed ? percent : undefined}
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-label="Direct stream progress"
+            >
+              {streaming && !hasKnownTotal ? (
+                <div className="dl-progress-indeterminate" />
+              ) : (
+                <div
+                  className="dl-progress-fill"
+                  style={{
+                    transform: `scaleX(${completed ? 1 : percent / 100})`,
+                    backgroundColor: failed ? "#b91c1c" : completed ? "#15803d" : "#2563eb",
+                  }}
+                />
+              )}
+            </div>
+
+            <div className="flex items-center justify-between text-xs text-[#64748b]">
+              <span>
+                {streaming
+                  ? "Streaming directly to your device..."
+                  : completed
+                    ? "Saved directly to your device — zero files stored on our servers."
+                    : cancelled
+                      ? "Transfer cancelled."
+                      : "Stream interrupted."}
+              </span>
+              {hasKnownTotal ? (
+                <span className="font-mono tabular-nums shrink-0 ml-2">
+                  {percent}%
+                </span>
+              ) : directStream.loadedBytes > 0 ? (
+                <span className="font-mono tabular-nums shrink-0 ml-2">
+                  {formatBytes(directStream.loadedBytes)}
+                </span>
+              ) : null}
+            </div>
+          </div>
+
+          {failed && directStream.error ? (
+            <div
+              role="alert"
+              className="rounded-xl border border-[#fecaca] bg-[#fef2f2] px-4 py-3 space-y-1 text-sm text-[#334155]"
+            >
+              <p className="font-semibold text-[#991b1b]">
+                {directStream.error.title}
+              </p>
+              <p>{directStream.error.message}</p>
+              {directStream.error.hint ? (
+                <p className="text-xs text-[#64748b]">{directStream.error.hint}</p>
+              ) : null}
+            </div>
+          ) : null}
+
+          <div className="flex items-center justify-between gap-3 pt-1">
+            {completed && directStream.filename ? (
+              <span className="text-xs font-mono text-[#15803d] truncate">
+                {directStream.filename}
+              </span>
+            ) : (
+              <span />
+            )}
+
+            {streaming ? (
+              <button
+                type="button"
+                onClick={onCancelDirectStream}
+                className="inline-flex items-center gap-1.5 min-h-[36px] px-3.5 rounded-lg border border-[#e2e8f0] bg-white hover:bg-[#f8fafc] text-xs font-medium text-[#334155] transition-colors duration-150 cursor-pointer shrink-0"
+              >
+                <Ban size={14} aria-hidden="true" />
+                <span>Cancel</span>
+              </button>
+            ) : probe ? (
+              <button
+                type="button"
+                onClick={onResetJobView}
+                className="inline-flex items-center gap-1.5 min-h-[38px] px-4 rounded-lg border border-[#e2e8f0] bg-white hover:bg-[#f8fafc] text-xs font-medium text-[#0f172a] transition-colors duration-150 cursor-pointer shrink-0"
+              >
+                <RotateCcw size={14} aria-hidden="true" />
+                <span>Back to formats</span>
+              </button>
+            ) : null}
+          </div>
+        </div>
+      </section>
+    );
+  }
+
+  // Mode B: One-Time Prepared Job Progress & Auto-Delivery Card
   if (activeJob) {
     const running = isJobActive(activeJob.status);
     const completed = activeJob.status === "completed";
     const failed = activeJob.status === "failed";
-    const stageText = mapStageLabel(activeJob.status);
+    const stageText =
+      completed && jobDeliveryStatus === "saving"
+        ? "Downloading"
+        : completed && jobDeliveryStatus === "saved"
+          ? "Saved"
+          : mapStageLabel(activeJob.status);
     const scale = Math.max(0, Math.min(1, activeJob.percent / 100));
     const speedLabel = formatSpeed(activeJob.speed_bps);
 
@@ -370,28 +650,55 @@ export function StreamWorkbench({
 
           {completed && activeJob.outputs.length > 0 ? (
             <div className="space-y-3 pt-1">
-              <div className="flex flex-wrap items-center gap-2.5">
-                <a
-                  href={getDownloadUrl(
-                    activeJob.job_id,
-                    activeJob.outputs.length > 1,
-                  )}
-                  download
-                  className="inline-flex items-center justify-center gap-2 min-h-[42px] px-5 rounded-xl bg-[#2563eb] hover:bg-[#1d4ed8] text-white text-sm font-semibold transition-colors duration-150 no-underline flex-1 sm:flex-initial"
-                >
-                  {activeJob.outputs.length > 1 ? (
-                    <Archive size={16} aria-hidden="true" />
-                  ) : (
-                    <ArrowDownToLine size={16} aria-hidden="true" />
-                  )}
+              {jobDeliveryStatus === "saved" ? (
+                <div className="rounded-xl border border-[#bbf7d0] bg-[#f0fdf4] px-4 py-3 text-xs text-[#166534] flex items-center justify-between gap-3">
                   <span>
-                    {activeJob.outputs.length > 1
-                      ? `Save File (${formatBytes(activeJob.zip_size_bytes)})`
-                      : "Save File"}
+                    Saved to your device and immediately removed from our servers.
                   </span>
-                </a>
+                </div>
+              ) : jobDeliveryStatus === "expired" ? (
+                <div className="rounded-xl border border-[#e2e8f0] bg-[#f8fafc] px-4 py-3 text-xs text-[#475569]">
+                  {jobDeliveryMessage ||
+                    "This one-time download has already been used and deleted from the server."}
+                </div>
+              ) : jobDeliveryStatus === "error" && jobDeliveryMessage ? (
+                <div
+                  role="alert"
+                  className="rounded-xl border border-[#fecaca] bg-[#fef2f2] px-4 py-3 text-xs text-[#991b1b]"
+                >
+                  {jobDeliveryMessage}
+                </div>
+              ) : null}
 
-                {canPickFolder && activeJob.outputs.length > 1 ? (
+              <div className="flex flex-wrap items-center gap-2.5">
+                {jobDeliveryStatus !== "saved" && jobDeliveryStatus !== "expired" ? (
+                  <button
+                    type="button"
+                    disabled={jobDeliveryStatus === "saving"}
+                    onClick={() => void onDownloadJobNow(activeJob)}
+                    className="inline-flex items-center justify-center gap-2 min-h-[42px] px-5 rounded-xl bg-[#2563eb] hover:bg-[#1d4ed8] disabled:opacity-65 text-white text-sm font-semibold transition-colors duration-150 flex-1 sm:flex-initial cursor-pointer disabled:cursor-not-allowed"
+                  >
+                    {jobDeliveryStatus === "saving" ? (
+                      <Loader2 size={16} aria-hidden="true" className="animate-spin" />
+                    ) : activeJob.outputs.length > 1 ? (
+                      <Archive size={16} aria-hidden="true" />
+                    ) : (
+                      <ArrowDownToLine size={16} aria-hidden="true" />
+                    )}
+                    <span>
+                      {jobDeliveryStatus === "saving"
+                        ? "Saving to your device..."
+                        : activeJob.outputs.length > 1
+                          ? `Save Archive (${formatBytes(activeJob.zip_size_bytes)})`
+                          : "Save File"}
+                    </span>
+                  </button>
+                ) : null}
+
+                {canPickFolder &&
+                activeJob.outputs.length > 1 &&
+                jobDeliveryStatus !== "saved" &&
+                jobDeliveryStatus !== "expired" ? (
                   <button
                     type="button"
                     onClick={() => void handleSaveToFolder(activeJob)}
@@ -406,7 +713,7 @@ export function StreamWorkbench({
                   <button
                     type="button"
                     onClick={onResetJobView}
-                    className="inline-flex items-center justify-center gap-1.5 min-h-[42px] px-4 rounded-xl text-sm font-medium text-[#475569] hover:text-[#0f172a] hover:bg-[#f8fafc] transition-colors duration-150 cursor-pointer"
+                    className="inline-flex items-center justify-center gap-1.5 min-h-[42px] px-4 rounded-xl border border-[#e2e8f0] bg-white text-sm font-medium text-[#475569] hover:text-[#0f172a] hover:bg-[#f8fafc] transition-colors duration-150 cursor-pointer"
                   >
                     <RotateCcw size={15} aria-hidden="true" />
                     <span>Formats</span>
@@ -420,7 +727,9 @@ export function StreamWorkbench({
                 </p>
               ) : null}
 
-              {activeJob.outputs.length > 1 ? (
+              {activeJob.outputs.length > 1 &&
+              jobDeliveryStatus !== "saved" &&
+              jobDeliveryStatus !== "expired" ? (
                 <ul className="divide-y divide-[#e2e8f0] border-t border-[#e2e8f0] pt-1">
                   {activeJob.outputs.map((out) => (
                     <li
@@ -481,11 +790,108 @@ export function StreamWorkbench({
   );
   const activeAudioSpec = AUDIO_FORMATS.find((f) => f.id === container);
   const sourceDomain = extractSourceDomain(probe.webpage_url || probe.url);
+  const directFormat = probe.formats.find((f) => f.format_id === "direct");
+  const selectedVideoFmt = videoQualityOptions.find(
+    (f) => f.format_id === selectedFormatId,
+  );
+  const typeLabel = sourceTypeBadge(probe);
 
   async function handleSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if (!probe) return;
     if (isPlaylist && selectedPlaylistItems.length === 0) return;
+
+    // 1. Mode A: Image or Cover Art -> in-memory Pillow stream
+    if (mediaTab === "image" || mediaTab === "cover") {
+      const targetUrl = mediaTab === "image" ? probe.url : probe.thumbnail_url;
+      if (!targetUrl) return;
+      const extLabel =
+        activeImageFormat === "original"
+          ? (probe.image_info?.original_format || "img").toUpperCase()
+          : activeImageFormat.toUpperCase();
+      const titleText =
+        mediaTab === "cover" ? `${probe.title} Cover` : customTitle.trim() || probe.title;
+
+      await onStartStreamDownload(
+        {
+          url: targetUrl,
+          kind: "image",
+          image_format: activeImageFormat,
+          image_quality: activeImageQuality,
+          image_max_width: canResizeImage ? imageMaxWidth : null,
+          title: titleText,
+        },
+        {
+          title: titleText,
+          container: extLabel,
+          formatLabel: `${extLabel}${imageMaxWidth ? ` · ${imageMaxWidth}px` : ""}`,
+        },
+      );
+      return;
+    }
+
+    const hasTrim = Boolean(clipStart.trim() || clipEnd.trim());
+
+    // 2. Mode A: Audio Extraction (direct zero-disk stream unless trimmed, playlist, or artwork embed requested)
+    if (mediaTab === "audio" && !isPlaylist && !hasTrim && !embedThumbnail) {
+      const streamKind =
+        isAudioSource && directFormat && directFormat.ext === container
+          ? "direct"
+          : "audio";
+      const rateSuffix = activeAudioSpec?.lossless ? "Lossless" : audioBitrate;
+
+      await onStartStreamDownload(
+        {
+          url: probe.url,
+          kind: streamKind,
+          container,
+          audio_bitrate: audioBitrate,
+          title: customTitle.trim() || probe.title,
+          artist: customArtist.trim() || undefined,
+          album: customAlbum.trim() || undefined,
+          year: customYear.trim() || undefined,
+          genre: customGenre.trim() || undefined,
+        },
+        {
+          title: customTitle.trim() || probe.title,
+          container,
+          formatLabel: `${container.toUpperCase()} · ${rateSuffix}`,
+        },
+      );
+      return;
+    }
+
+    // 3. Mode A: Progressive Direct Video File matching container (no trim/subtitles)
+    if (
+      mediaTab === "video" &&
+      !isPlaylist &&
+      !hasTrim &&
+      !embedSubtitles &&
+      directFormat &&
+      directFormat.ext === container &&
+      (!selectedFormatId || selectedFormatId === "direct")
+    ) {
+      await onStartStreamDownload(
+        {
+          url: probe.url,
+          kind: "direct",
+          container,
+          title: customTitle.trim() || probe.title,
+        },
+        {
+          title: customTitle.trim() || probe.title,
+          container,
+          formatLabel: `${container.toUpperCase()} · Direct`,
+        },
+      );
+      return;
+    }
+
+    // 4. Mode B: Server-merged / HLS / trimmed / playlist job -> auto one-time download + instant delete
+    const chosenFmtId =
+      mediaTab === "video"
+        ? selectedFormatId || selectedVideoFmt?.format_id || null
+        : null;
 
     const payload: CreateJobRequest = {
       url: isPlaylist ? undefined : probe.url,
@@ -497,7 +903,7 @@ export function StreamWorkbench({
           }))
         : undefined,
       mode,
-      format_id: selectedFormatId || null,
+      format_id: chosenFmtId,
       quality_preset: qualityPreset,
       container,
       audio_bitrate: audioBitrate,
@@ -519,9 +925,17 @@ export function StreamWorkbench({
   }
 
   const summaryLabel =
-    mediaTab === "audio"
-      ? `${container.toUpperCase()}${activeAudioSpec?.lossless ? " · Lossless" : ` · ${audioBitrate}`}`
-      : `${container.toUpperCase()} · ${selectedFormatId ? qualityPreset : "Best available"}`;
+    mediaTab === "image" || mediaTab === "cover"
+      ? `${activeImageFormat === "original" ? (probe.image_info?.original_format || "ORIGINAL").toUpperCase() : activeImageFormat.toUpperCase()}${
+          activeImageFormat === "jpg" || activeImageFormat === "webp"
+            ? ` · ${activeImageQuality}%`
+            : ""
+        }${canResizeImage && imageMaxWidth ? ` · ${imageMaxWidth}px` : ""}`
+      : mediaTab === "audio"
+        ? `${container.toUpperCase()}${activeAudioSpec?.lossless ? " · Lossless" : ` · ${audioBitrate}`}`
+        : `${container.toUpperCase()} · ${selectedFormatId ? qualityPreset : "Best available"}`;
+
+  const previewUrl = probe.image_info?.preview_url || probe.thumbnail_url;
 
   return (
     <section
@@ -531,15 +945,27 @@ export function StreamWorkbench({
       {/* Media Header */}
       <div className="p-5 sm:p-6 border-b border-[#e2e8f0]">
         <div className="flex flex-col sm:flex-row gap-4 items-start">
-          <div className="relative w-full sm:w-44 aspect-video rounded-lg overflow-hidden bg-[#f8fafc] border border-[#e2e8f0] shrink-0 flex items-center justify-center">
-            {probe.thumbnail_url && !thumbFailed ? (
+          <div
+            className={`relative w-full sm:w-44 rounded-lg overflow-hidden bg-[#f8fafc] border border-[#e2e8f0] shrink-0 flex items-center justify-center ${
+              isImageSource ? "h-40 sm:h-32 p-1.5" : "aspect-video"
+            }`}
+          >
+            {previewUrl && !thumbFailed ? (
               // eslint-disable-next-line @next/next/no-img-element
               <img
-                src={getThumbnailProxyUrl(probe.thumbnail_url)}
+                src={getThumbnailProxyUrl(previewUrl)}
                 alt={probe.title}
                 onError={() => setThumbFailed(true)}
-                className="w-full h-full object-cover"
+                className={
+                  isImageSource
+                    ? "max-w-full max-h-full object-contain rounded"
+                    : "w-full h-full object-cover"
+                }
               />
+            ) : isImageSource ? (
+              <ImageIcon size={24} aria-hidden="true" className="text-[#94a3b8]" />
+            ) : isAudioSource ? (
+              <Headphones size={24} aria-hidden="true" className="text-[#94a3b8]" />
             ) : (
               <Film size={24} aria-hidden="true" className="text-[#94a3b8]" />
             )}
@@ -551,33 +977,50 @@ export function StreamWorkbench({
             ) : null}
           </div>
 
-          <div className="flex-1 min-w-0 space-y-1.5">
+          <div className="flex-1 min-w-0 space-y-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium bg-[#f8fafc] border border-[#e2e8f0] text-[#334155]">
+                {typeLabel}
+              </span>
+              <span className="text-xs text-[#64748b] truncate">{sourceDomain}</span>
+            </div>
+
             <h2
               id="workbench-title"
               className="text-base sm:text-lg font-semibold text-[#0f172a] leading-snug break-words"
             >
               {probe.title}
             </h2>
+
             <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-[#64748b]">
-              <span>{sourceDomain}</span>
-              {probe.duration_seconds ? (
+              {probe.image_info?.width && probe.image_info?.height ? (
+                <span className="font-mono tabular-nums">
+                  {probe.image_info.width} × {probe.image_info.height}
+                </span>
+              ) : null}
+              {probe.image_info?.original_format ? (
                 <>
-                  <span aria-hidden="true">·</span>
-                  <span className="font-mono tabular-nums">
-                    {formatDuration(probe.duration_seconds)}
+                  {probe.image_info.width ? <span aria-hidden="true">·</span> : null}
+                  <span className="font-mono uppercase">
+                    {probe.image_info.original_format}
                   </span>
                 </>
               ) : null}
-              {probe.source_type === "hls" ? (
+              {probe.image_info?.filesize_bytes ? (
                 <>
                   <span aria-hidden="true">·</span>
-                  <span>HLS</span>
+                  <span className="font-mono tabular-nums">
+                    {formatBytes(probe.image_info.filesize_bytes)}
+                  </span>
                 </>
-              ) : isPlaylist ? (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span>{probe.entries.length} items</span>
-                </>
+              ) : null}
+              {probe.duration_seconds ? (
+                <span className="font-mono tabular-nums">
+                  {formatDuration(probe.duration_seconds)}
+                </span>
+              ) : null}
+              {isPlaylist ? (
+                <span>{probe.entries.length} items</span>
               ) : null}
             </div>
           </div>
@@ -653,46 +1096,78 @@ export function StreamWorkbench({
         ) : null}
 
         <div className="p-5 sm:p-6 space-y-5">
-          {/* Segmented Control: Video | Audio */}
+          {/* Dynamic Tabs + Secondary Strip */}
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div
-              role="tablist"
-              aria-label="Output mode"
-              className="inline-grid grid-cols-2 p-1 rounded-xl bg-[#f8fafc] border border-[#e2e8f0]"
-            >
-              <button
-                id="tab-video"
-                type="button"
-                role="tab"
-                aria-selected={mediaTab === "video"}
-                onClick={() => switchTab("video")}
-                onKeyDown={handleTabKeyDown}
-                className={`inline-flex items-center justify-center gap-1.5 min-h-[34px] px-4 rounded-lg text-sm font-medium transition-[background-color,color,box-shadow] duration-150 cursor-pointer ${
-                  mediaTab === "video"
-                    ? "bg-white text-[#0f172a] shadow-xs"
-                    : "text-[#475569] hover:text-[#0f172a]"
+            {availableTabs.length > 1 ? (
+              <div
+                role="tablist"
+                aria-label="Output format"
+                className={`inline-grid p-1 rounded-xl bg-[#f8fafc] border border-[#e2e8f0] ${
+                  availableTabs.length === 3 ? "grid-cols-3" : "grid-cols-2"
                 }`}
               >
-                <Film size={15} aria-hidden="true" />
-                <span>Video</span>
-              </button>
-              <button
-                id="tab-audio"
-                type="button"
-                role="tab"
-                aria-selected={mediaTab === "audio"}
-                onClick={() => switchTab("audio")}
-                onKeyDown={handleTabKeyDown}
-                className={`inline-flex items-center justify-center gap-1.5 min-h-[34px] px-4 rounded-lg text-sm font-medium transition-[background-color,color,box-shadow] duration-150 cursor-pointer ${
-                  mediaTab === "audio"
-                    ? "bg-white text-[#0f172a] shadow-xs"
-                    : "text-[#475569] hover:text-[#0f172a]"
-                }`}
-              >
-                <Headphones size={15} aria-hidden="true" />
-                <span>Audio</span>
-              </button>
-            </div>
+                {availableTabs.includes("video") ? (
+                  <button
+                    id="tab-video"
+                    type="button"
+                    role="tab"
+                    aria-selected={mediaTab === "video"}
+                    onClick={() => switchTab("video")}
+                    onKeyDown={handleTabKeyDown}
+                    className={`inline-flex items-center justify-center gap-1.5 min-h-[34px] px-3.5 rounded-lg text-sm font-medium transition-[background-color,color,box-shadow] duration-150 cursor-pointer ${
+                      mediaTab === "video"
+                        ? "bg-white text-[#0f172a] shadow-xs"
+                        : "text-[#475569] hover:text-[#0f172a]"
+                    }`}
+                  >
+                    <Film size={15} aria-hidden="true" />
+                    <span>Video</span>
+                  </button>
+                ) : null}
+
+                {availableTabs.includes("audio") ? (
+                  <button
+                    id="tab-audio"
+                    type="button"
+                    role="tab"
+                    aria-selected={mediaTab === "audio"}
+                    onClick={() => switchTab("audio")}
+                    onKeyDown={handleTabKeyDown}
+                    className={`inline-flex items-center justify-center gap-1.5 min-h-[34px] px-3.5 rounded-lg text-sm font-medium transition-[background-color,color,box-shadow] duration-150 cursor-pointer ${
+                      mediaTab === "audio"
+                        ? "bg-white text-[#0f172a] shadow-xs"
+                        : "text-[#475569] hover:text-[#0f172a]"
+                    }`}
+                  >
+                    <Headphones size={15} aria-hidden="true" />
+                    <span>Audio (MP3)</span>
+                  </button>
+                ) : null}
+
+                {availableTabs.includes("cover") ? (
+                  <button
+                    id="tab-cover"
+                    type="button"
+                    role="tab"
+                    aria-selected={mediaTab === "cover"}
+                    onClick={() => switchTab("cover")}
+                    onKeyDown={handleTabKeyDown}
+                    className={`inline-flex items-center justify-center gap-1.5 min-h-[34px] px-3.5 rounded-lg text-sm font-medium transition-[background-color,color,box-shadow] duration-150 cursor-pointer ${
+                      mediaTab === "cover"
+                        ? "bg-white text-[#0f172a] shadow-xs"
+                        : "text-[#475569] hover:text-[#0f172a]"
+                    }`}
+                  >
+                    <ImageIcon size={15} aria-hidden="true" />
+                    <span>Cover</span>
+                  </button>
+                ) : null}
+              </div>
+            ) : (
+              <span className="text-xs font-semibold uppercase tracking-wide text-[#475569]">
+                {mediaTab === "image" ? "Image export" : "Audio export"}
+              </span>
+            )}
 
             {mediaTab === "video" ? (
               <div className="flex items-center gap-1.5" role="group" aria-label="Video container">
@@ -715,7 +1190,7 @@ export function StreamWorkbench({
                   );
                 })}
               </div>
-            ) : (
+            ) : mediaTab === "audio" ? (
               <div className="flex items-center gap-1.5" role="group" aria-label="Audio bitrate">
                 {BITRATES.map((rate) => {
                   const selected = audioBitrate === rate;
@@ -737,11 +1212,105 @@ export function StreamWorkbench({
                   );
                 })}
               </div>
-            )}
+            ) : activeImageFormat === "jpg" || activeImageFormat === "webp" ? (
+              <div className="flex items-center gap-1.5" role="group" aria-label="Image quality">
+                {(activeImageFormat === "jpg" ? JPG_QUALITIES : WEBP_QUALITIES).map((q) => {
+                  const selected = activeImageQuality === q;
+                  return (
+                    <button
+                      key={q}
+                      type="button"
+                      aria-pressed={selected}
+                      onClick={() => setImageQuality(q)}
+                      className={`min-h-[34px] px-2.5 rounded-lg text-xs font-mono font-medium border transition-colors duration-150 cursor-pointer ${
+                        selected
+                          ? "bg-[#eff6ff] border-[#2563eb] text-[#1d4ed8]"
+                          : "bg-white border-[#e2e8f0] text-[#475569] hover:bg-[#f8fafc] hover:text-[#0f172a]"
+                      }`}
+                    >
+                      Q{q}
+                    </button>
+                  );
+                })}
+              </div>
+            ) : null}
           </div>
 
-          {/* Selectable Quality / Format List */}
-          {mediaTab === "video" ? (
+          {/* Selectable Options Panel */}
+          {mediaTab === "image" || mediaTab === "cover" ? (
+            <div
+              role="tabpanel"
+              aria-labelledby={mediaTab === "cover" ? "tab-cover" : undefined}
+              className="space-y-4"
+            >
+              <div className="divide-y divide-[#e2e8f0] border border-[#e2e8f0] rounded-xl overflow-hidden">
+                {allowedImageFormats.map((fmtId) => {
+                  const meta = IMAGE_FORMAT_META.find((m) => m.id === fmtId);
+                  if (!meta) return null;
+                  const selected = activeImageFormat === fmtId;
+                  const labelText =
+                    fmtId === "original" && probe.image_info?.original_format
+                      ? `Original (${probe.image_info.original_format.toUpperCase()})`
+                      : meta.label;
+                  return (
+                    <button
+                      key={fmtId}
+                      type="button"
+                      aria-pressed={selected}
+                      onClick={() => setImageFormat(fmtId)}
+                      className={`w-full flex items-center justify-between gap-3 px-4 py-3 text-left transition-colors duration-150 cursor-pointer ${
+                        selected ? "bg-[#eff6ff]" : "bg-white hover:bg-[#f8fafc]"
+                      }`}
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <span className="text-sm font-semibold text-[#0f172a]">
+                          {labelText}
+                        </span>
+                        <span className="text-xs text-[#475569]">{meta.note}</span>
+                      </div>
+                      <span
+                        className={`w-5 h-5 rounded-full flex items-center justify-center border shrink-0 ${
+                          selected
+                            ? "bg-[#2563eb] border-[#2563eb] text-white"
+                            : "border-[#cbd5e1] bg-white"
+                        }`}
+                      >
+                        {selected ? <Check size={12} aria-hidden="true" /> : null}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {canResizeImage ? (
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                  <span className="text-xs font-medium text-[#475569]">
+                    Output dimensions
+                  </span>
+                  <div className="flex items-center gap-1.5" role="group" aria-label="Resize preset">
+                    {RESIZE_PRESETS.map((preset) => {
+                      const selected = imageMaxWidth === preset.width;
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          aria-pressed={selected}
+                          onClick={() => setImageMaxWidth(preset.width)}
+                          className={`min-h-[32px] px-3 rounded-lg text-xs font-medium border transition-colors duration-150 cursor-pointer ${
+                            selected
+                              ? "bg-[#eff6ff] border-[#2563eb] text-[#1d4ed8]"
+                              : "bg-white border-[#e2e8f0] text-[#475569] hover:bg-[#f8fafc] hover:text-[#0f172a]"
+                          }`}
+                        >
+                          {preset.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ) : null}
+            </div>
+          ) : mediaTab === "video" ? (
             <div
               role="tabpanel"
               aria-labelledby="tab-video"
@@ -865,203 +1434,205 @@ export function StreamWorkbench({
             </div>
           )}
 
-          {/* Collapsible Trim & Metadata Drawer */}
-          <div className="border-t border-[#e2e8f0] pt-3">
-            <button
-              type="button"
-              aria-expanded={optionsOpen}
-              onClick={() => setOptionsOpen((prev) => !prev)}
-              className="w-full flex items-center justify-between py-1.5 text-sm font-medium text-[#334155] hover:text-[#0f172a] transition-colors duration-150 cursor-pointer"
-            >
-              <span>Trim & Metadata</span>
-              <ChevronDown
-                size={16}
-                aria-hidden="true"
-                className={`text-[#64748b] transition-transform duration-150 ${
-                  optionsOpen ? "rotate-180" : ""
-                }`}
-              />
-            </button>
+          {/* Collapsible Trim & Metadata Drawer (Video & Audio only) */}
+          {mediaTab === "video" || mediaTab === "audio" ? (
+            <div className="border-t border-[#e2e8f0] pt-3">
+              <button
+                type="button"
+                aria-expanded={optionsOpen}
+                onClick={() => setOptionsOpen((prev) => !prev)}
+                className="w-full flex items-center justify-between py-1.5 text-sm font-medium text-[#334155] hover:text-[#0f172a] transition-colors duration-150 cursor-pointer"
+              >
+                <span>Trim & Metadata</span>
+                <ChevronDown
+                  size={16}
+                  aria-hidden="true"
+                  className={`text-[#64748b] transition-transform duration-150 ${
+                    optionsOpen ? "rotate-180" : ""
+                  }`}
+                />
+              </button>
 
-            {optionsOpen ? (
-              <div className="dl-reveal pt-3 space-y-4">
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label
-                      htmlFor="clip-start-input"
-                      className="block text-xs font-medium text-[#475569] mb-1"
-                    >
-                      Start time (optional)
-                    </label>
-                    <input
-                      id="clip-start-input"
-                      type="text"
-                      placeholder="00:00"
-                      value={clipStart}
-                      onChange={(e) => setClipStart(e.target.value)}
-                      className="w-full min-h-[38px] px-3 rounded-lg border border-[#e2e8f0] bg-white text-sm font-mono text-[#0f172a] placeholder:text-[#94a3b8] focus:outline-none focus:border-[#2563eb]"
-                    />
-                  </div>
-                  <div>
-                    <label
-                      htmlFor="clip-end-input"
-                      className="block text-xs font-medium text-[#475569] mb-1"
-                    >
-                      End time (optional)
-                    </label>
-                    <input
-                      id="clip-end-input"
-                      type="text"
-                      placeholder="01:30"
-                      value={clipEnd}
-                      onChange={(e) => setClipEnd(e.target.value)}
-                      className="w-full min-h-[38px] px-3 rounded-lg border border-[#e2e8f0] bg-white text-sm font-mono text-[#0f172a] placeholder:text-[#94a3b8] focus:outline-none focus:border-[#2563eb]"
-                    />
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  {!isPlaylist ? (
-                    <div className="sm:col-span-2">
+              {optionsOpen ? (
+                <div className="dl-reveal pt-3 space-y-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
                       <label
-                        htmlFor="meta-title-input"
+                        htmlFor="clip-start-input"
                         className="block text-xs font-medium text-[#475569] mb-1"
                       >
-                        Title
+                        Start time (optional)
                       </label>
                       <input
-                        id="meta-title-input"
+                        id="clip-start-input"
                         type="text"
-                        value={customTitle}
-                        onChange={(e) => setCustomTitle(e.target.value)}
+                        placeholder="00:00"
+                        value={clipStart}
+                        onChange={(e) => setClipStart(e.target.value)}
+                        className="w-full min-h-[38px] px-3 rounded-lg border border-[#e2e8f0] bg-white text-sm font-mono text-[#0f172a] placeholder:text-[#94a3b8] focus:outline-none focus:border-[#2563eb]"
+                      />
+                    </div>
+                    <div>
+                      <label
+                        htmlFor="clip-end-input"
+                        className="block text-xs font-medium text-[#475569] mb-1"
+                      >
+                        End time (optional)
+                      </label>
+                      <input
+                        id="clip-end-input"
+                        type="text"
+                        placeholder="01:30"
+                        value={clipEnd}
+                        onChange={(e) => setClipEnd(e.target.value)}
+                        className="w-full min-h-[38px] px-3 rounded-lg border border-[#e2e8f0] bg-white text-sm font-mono text-[#0f172a] placeholder:text-[#94a3b8] focus:outline-none focus:border-[#2563eb]"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    {!isPlaylist ? (
+                      <div className="sm:col-span-2">
+                        <label
+                          htmlFor="meta-title-input"
+                          className="block text-xs font-medium text-[#475569] mb-1"
+                        >
+                          Title
+                        </label>
+                        <input
+                          id="meta-title-input"
+                          type="text"
+                          value={customTitle}
+                          onChange={(e) => setCustomTitle(e.target.value)}
+                          className="w-full min-h-[38px] px-3 rounded-lg border border-[#e2e8f0] bg-white text-sm text-[#0f172a] focus:outline-none focus:border-[#2563eb]"
+                        />
+                      </div>
+                    ) : null}
+
+                    <div>
+                      <label
+                        htmlFor="meta-artist-input"
+                        className="block text-xs font-medium text-[#475569] mb-1"
+                      >
+                        Artist
+                      </label>
+                      <input
+                        id="meta-artist-input"
+                        type="text"
+                        value={customArtist}
+                        onChange={(e) => setCustomArtist(e.target.value)}
                         className="w-full min-h-[38px] px-3 rounded-lg border border-[#e2e8f0] bg-white text-sm text-[#0f172a] focus:outline-none focus:border-[#2563eb]"
                       />
                     </div>
+
+                    <div>
+                      <label
+                        htmlFor="meta-album-input"
+                        className="block text-xs font-medium text-[#475569] mb-1"
+                      >
+                        Album
+                      </label>
+                      <input
+                        id="meta-album-input"
+                        type="text"
+                        value={customAlbum}
+                        onChange={(e) => setCustomAlbum(e.target.value)}
+                        className="w-full min-h-[38px] px-3 rounded-lg border border-[#e2e8f0] bg-white text-sm text-[#0f172a] focus:outline-none focus:border-[#2563eb]"
+                      />
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor="meta-year-input"
+                        className="block text-xs font-medium text-[#475569] mb-1"
+                      >
+                        Year
+                      </label>
+                      <input
+                        id="meta-year-input"
+                        type="text"
+                        value={customYear}
+                        onChange={(e) => setCustomYear(e.target.value)}
+                        className="w-full min-h-[38px] px-3 rounded-lg border border-[#e2e8f0] bg-white text-sm font-mono text-[#0f172a] focus:outline-none focus:border-[#2563eb]"
+                      />
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor="meta-genre-input"
+                        className="block text-xs font-medium text-[#475569] mb-1"
+                      >
+                        Genre
+                      </label>
+                      <input
+                        id="meta-genre-input"
+                        type="text"
+                        value={customGenre}
+                        onChange={(e) => setCustomGenre(e.target.value)}
+                        className="w-full min-h-[38px] px-3 rounded-lg border border-[#e2e8f0] bg-white text-sm text-[#0f172a] focus:outline-none focus:border-[#2563eb]"
+                      />
+                    </div>
+                  </div>
+
+                  {isPlaylist ? (
+                    <div>
+                      <label
+                        htmlFor="folder-preset-select"
+                        className="block text-xs font-medium text-[#475569] mb-1"
+                      >
+                        Archive folder layout
+                      </label>
+                      <select
+                        id="folder-preset-select"
+                        value={folderPreset}
+                        onChange={(e) => setFolderPreset(e.target.value)}
+                        className="w-full min-h-[38px] px-3 rounded-lg border border-[#e2e8f0] bg-white text-sm text-[#0f172a] focus:outline-none focus:border-[#2563eb]"
+                      >
+                        {FOLDER_PRESETS.map((preset) => (
+                          <option key={preset.id} value={preset.id}>
+                            {preset.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
                   ) : null}
 
-                  <div>
-                    <label
-                      htmlFor="meta-artist-input"
-                      className="block text-xs font-medium text-[#475569] mb-1"
-                    >
-                      Artist
-                    </label>
-                    <input
-                      id="meta-artist-input"
-                      type="text"
-                      value={customArtist}
-                      onChange={(e) => setCustomArtist(e.target.value)}
-                      className="w-full min-h-[38px] px-3 rounded-lg border border-[#e2e8f0] bg-white text-sm text-[#0f172a] focus:outline-none focus:border-[#2563eb]"
-                    />
-                  </div>
-
-                  <div>
-                    <label
-                      htmlFor="meta-album-input"
-                      className="block text-xs font-medium text-[#475569] mb-1"
-                    >
-                      Album
-                    </label>
-                    <input
-                      id="meta-album-input"
-                      type="text"
-                      value={customAlbum}
-                      onChange={(e) => setCustomAlbum(e.target.value)}
-                      className="w-full min-h-[38px] px-3 rounded-lg border border-[#e2e8f0] bg-white text-sm text-[#0f172a] focus:outline-none focus:border-[#2563eb]"
-                    />
-                  </div>
-
-                  <div>
-                    <label
-                      htmlFor="meta-year-input"
-                      className="block text-xs font-medium text-[#475569] mb-1"
-                    >
-                      Year
-                    </label>
-                    <input
-                      id="meta-year-input"
-                      type="text"
-                      value={customYear}
-                      onChange={(e) => setCustomYear(e.target.value)}
-                      className="w-full min-h-[38px] px-3 rounded-lg border border-[#e2e8f0] bg-white text-sm font-mono text-[#0f172a] focus:outline-none focus:border-[#2563eb]"
-                    />
-                  </div>
-
-                  <div>
-                    <label
-                      htmlFor="meta-genre-input"
-                      className="block text-xs font-medium text-[#475569] mb-1"
-                    >
-                      Genre
-                    </label>
-                    <input
-                      id="meta-genre-input"
-                      type="text"
-                      value={customGenre}
-                      onChange={(e) => setCustomGenre(e.target.value)}
-                      className="w-full min-h-[38px] px-3 rounded-lg border border-[#e2e8f0] bg-white text-sm text-[#0f172a] focus:outline-none focus:border-[#2563eb]"
-                    />
-                  </div>
-                </div>
-
-                {isPlaylist ? (
-                  <div>
-                    <label
-                      htmlFor="folder-preset-select"
-                      className="block text-xs font-medium text-[#475569] mb-1"
-                    >
-                      Archive folder layout
-                    </label>
-                    <select
-                      id="folder-preset-select"
-                      value={folderPreset}
-                      onChange={(e) => setFolderPreset(e.target.value)}
-                      className="w-full min-h-[38px] px-3 rounded-lg border border-[#e2e8f0] bg-white text-sm text-[#0f172a] focus:outline-none focus:border-[#2563eb]"
-                    >
-                      {FOLDER_PRESETS.map((preset) => (
-                        <option key={preset.id} value={preset.id}>
-                          {preset.label}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                ) : null}
-
-                <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-[#334155]">
-                  <label className="inline-flex items-center gap-2 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={embedMetadata}
-                      onChange={(e) => setEmbedMetadata(e.target.checked)}
-                      className="accent-[#2563eb]"
-                    />
-                    <span>Embed metadata</span>
-                  </label>
-                  <label className="inline-flex items-center gap-2 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={embedThumbnail}
-                      onChange={(e) => setEmbedThumbnail(e.target.checked)}
-                      disabled={!embedMetadata}
-                      className="accent-[#2563eb]"
-                    />
-                    <span>Embed cover art</span>
-                  </label>
-                  {mediaTab === "video" ? (
+                  <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-[#334155]">
                     <label className="inline-flex items-center gap-2 cursor-pointer">
                       <input
                         type="checkbox"
-                        checked={embedSubtitles}
-                        onChange={(e) => setEmbedSubtitles(e.target.checked)}
+                        checked={embedMetadata}
+                        onChange={(e) => setEmbedMetadata(e.target.checked)}
                         className="accent-[#2563eb]"
                       />
-                      <span>Include English subtitles</span>
+                      <span>Embed metadata</span>
                     </label>
-                  ) : null}
+                    <label className="inline-flex items-center gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={embedThumbnail}
+                        onChange={(e) => setEmbedThumbnail(e.target.checked)}
+                        disabled={!embedMetadata}
+                        className="accent-[#2563eb]"
+                      />
+                      <span>Embed cover art</span>
+                    </label>
+                    {mediaTab === "video" ? (
+                      <label className="inline-flex items-center gap-2 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={embedSubtitles}
+                          onChange={(e) => setEmbedSubtitles(e.target.checked)}
+                          className="accent-[#2563eb]"
+                        />
+                        <span>Include English subtitles</span>
+                      </label>
+                    ) : null}
+                  </div>
                 </div>
-              </div>
-            ) : null}
-          </div>
+              ) : null}
+            </div>
+          ) : null}
 
           {submitError ? (
             <p role="alert" className="text-sm text-[#b91c1c]">
@@ -1071,32 +1642,38 @@ export function StreamWorkbench({
         </div>
 
         {/* Footer Action Bar */}
-        <div className="px-5 sm:px-6 py-4 bg-[#f8fafc] border-t border-[#e2e8f0] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <span className="text-xs font-mono text-[#475569] truncate tabular-nums">
-            {isPlaylist
-              ? `${selectedPlaylistItems.length} item(s) · ${summaryLabel}`
-              : summaryLabel}
-            {clipStart || clipEnd
-              ? ` · ${clipStart || "0:00"}–${clipEnd || "end"}`
-              : ""}
-          </span>
-
-          <button
-            type="submit"
-            disabled={isSubmitting || (isPlaylist && selectedPlaylistItems.length === 0)}
-            className="inline-flex items-center justify-center gap-2 min-h-[42px] px-6 rounded-xl bg-[#2563eb] hover:bg-[#1d4ed8] disabled:opacity-55 text-white text-sm font-semibold transition-colors duration-150 shrink-0 cursor-pointer disabled:cursor-not-allowed active:translate-y-px"
-          >
-            <ArrowDownToLine size={16} aria-hidden="true" />
-            <span>
-              {isSubmitting
-                ? isWakingEngine
-                  ? "Waking media engine..."
-                  : "Starting..."
-                : isPlaylist
-                  ? `Download (${selectedPlaylistItems.length})`
-                  : "Download"}
+        <div className="px-5 sm:px-6 py-4 bg-[#f8fafc] border-t border-[#e2e8f0] space-y-2">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <span className="text-xs font-mono text-[#475569] truncate tabular-nums">
+              {isPlaylist
+                ? `${selectedPlaylistItems.length} item(s) · ${summaryLabel}`
+                : summaryLabel}
+              {(mediaTab === "video" || mediaTab === "audio") && (clipStart || clipEnd)
+                ? ` · ${clipStart || "0:00"}–${clipEnd || "end"}`
+                : ""}
             </span>
-          </button>
+
+            <button
+              type="submit"
+              disabled={isSubmitting || (isPlaylist && selectedPlaylistItems.length === 0)}
+              className="inline-flex items-center justify-center gap-2 min-h-[42px] px-6 rounded-xl bg-[#2563eb] hover:bg-[#1d4ed8] disabled:opacity-55 text-white text-sm font-semibold transition-colors duration-150 shrink-0 cursor-pointer disabled:cursor-not-allowed active:translate-y-px"
+            >
+              <ArrowDownToLine size={16} aria-hidden="true" />
+              <span>
+                {isSubmitting
+                  ? isWakingEngine
+                    ? "Waking media engine..."
+                    : "Preparing..."
+                  : isPlaylist
+                    ? `Download (${selectedPlaylistItems.length})`
+                    : "Download Now"}
+              </span>
+            </button>
+          </div>
+
+          <p className="text-[11px] text-[#64748b] sm:text-right">
+            Direct one-time download — files are never stored on our servers.
+          </p>
         </div>
       </form>
     </section>

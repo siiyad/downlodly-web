@@ -103,7 +103,7 @@ export function StreamIntake({
               aria-required="true"
               aria-invalid={Boolean(activeError)}
               className="w-full min-w-0 min-h-[40px] bg-transparent border-0 text-sm text-[#0f172a] placeholder:text-[#94a3b8] outline-none focus:outline-none focus-visible:outline-none focus:ring-0 focus-visible:ring-0"
-              placeholder="Paste a public media or .m3u8 URL..."
+              placeholder="Paste a public video, audio, image, or .m3u8 URL..."
               value={url}
               onChange={(e) => {
                 onChangeUrl(e.target.value);
@@ -154,7 +154,7 @@ export function StreamIntake({
         </div>
 
         <p className="text-center text-xs text-[#64748b]">
-          Supports open HLS (.m3u8), direct MP4/WebM/audio links, and public non-DRM media.
+          Supports open HLS (.m3u8), MP4/WebM videos, MP3/audio streams, images, and public non-DRM media.
         </p>
       </form>
 

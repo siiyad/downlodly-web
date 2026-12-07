@@ -330,13 +330,11 @@ def test_fastapi_health_probe_and_job_lifecycle(tmp_path: Path) -> None:
             dl_res = client.get(f"/api/jobs/{job_id}/download", headers=auth_headers)
             assert dl_res.status_code == 200
             assert len(dl_res.content) > 500
+            assert not (settings.jobs_dir / job_id).exists()
 
-            zip_res = client.get(f"/api/jobs/{job_id}/download?bundle=zip", headers=auth_headers)
-            assert zip_res.status_code == 200
-            assert zip_res.headers["content-type"] == "application/zip"
-
-            del_res = client.delete(f"/api/jobs/{job_id}", headers=auth_headers)
-            assert del_res.status_code == 200
+            repeat_dl = client.get(f"/api/jobs/{job_id}/download", headers=auth_headers)
+            assert repeat_dl.status_code == 410
+            assert repeat_dl.json()["error"]["code"] == "LINK_CONSUMED"
             assert client.get(f"/api/jobs/{job_id}", headers=auth_headers).status_code in (403, 404)
 
 
@@ -423,10 +421,11 @@ def test_real_mux_hls_stream_ffprobe_and_cleanup(tmp_path: Path) -> None:
         assert "video" in codec_types
         assert float(ff_info["format"]["duration"]) > 0.5
 
-        # Cleanup temp artifacts and verify removal
-        del_res = client.delete(f"/api/jobs/{job_id}", headers=auth_headers)
-        assert del_res.status_code == 200
+        # One-time download self-destructs temp artifacts immediately; second fetch returns 410 Gone
         assert not (settings.jobs_dir / job_id).exists()
+        repeat_res = client.get(f"/api/jobs/{job_id}/download", headers=auth_headers)
+        assert repeat_res.status_code == 410
+        assert repeat_res.json()["error"]["code"] == "LINK_CONSUMED"
 
 
 def test_structured_cloud_ip_bot_check_without_stderr_leakage(tmp_path: Path) -> None:
@@ -464,9 +463,9 @@ def test_structured_cloud_ip_bot_check_without_stderr_leakage(tmp_path: Path) ->
             assert res.status_code == 429
             body = res.json()["error"]
             assert body["code"] == "CLOUD_HOST_RESTRICTED"
-            assert body["title"] == "Host blocks cloud servers"
+            assert body["title"] == "Platform requires sign-in or blocks cloud servers"
             assert "cloud hosting servers" in body["message"]
-            assert "run Downlodly locally" in (body["hint"] or "")
+            assert "login-walled links require local access" in (body["hint"] or "")
             assert "--cookies-from-browser" not in res.text
             assert "manually pass cook" not in res.text
             assert "yt-dlp" not in res.text
@@ -687,11 +686,20 @@ def test_direct_ffprobe_fast_path_hls_and_mp4(tmp_path: Path) -> None:
 def test_direct_hls_sample_aes_drm_rejected(tmp_path: Path) -> None:
     """Verify HLS manifests carrying SAMPLE-AES / FairPlay DRM signaling are rejected."""
     settings = Settings(data_dir=tmp_path)
+    manifest_bytes = b'#EXTM3U\n#EXT-X-KEY:METHOD=SAMPLE-AES,URI="skd://fairplay"\n'
 
     class MockResp:
         status_code = 200
         headers = {"content-type": "application/vnd.apple.mpegurl"}
-        text = '#EXTM3U\n#EXT-X-KEY:METHOD=SAMPLE-AES,URI="skd://fairplay"\n'
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def iter_bytes(self, _chunk_size: int = 65536):
+            yield manifest_bytes
 
     class MockClient:
         def __init__(self, **_kwargs):
@@ -706,10 +714,13 @@ def test_direct_hls_sample_aes_drm_rejected(tmp_path: Path) -> None:
         def head(self, *_args, **_kwargs):
             return MockResp()
 
-        def get(self, *_args, **_kwargs):
+        def stream(self, *_args, **_kwargs):
             return MockResp()
 
-    with patch("app.prober.httpx.Client", MockClient):
+    with (
+        patch("app.security.socket.getaddrinfo", return_value=[(2, 1, 6, "", ("93.184.216.34", 443))]),
+        patch("app.security.httpx.Client", MockClient),
+    ):
         with pytest.raises(ProbeError) as exc_info:
             _sync_probe("https://example.com/encrypted/master.m3u8", True, settings)
         assert exc_info.value.code == "DRM_PROTECTED"
@@ -726,8 +737,8 @@ def test_cloud_host_restricted_classification_and_proxy_setting(tmp_path: Path) 
     ):
         classified = classify_media_error(raw)
         assert classified.code == "CLOUD_HOST_RESTRICTED"
-        assert classified.title == "Host blocks cloud servers"
-        assert "run Downlodly locally" in (classified.hint or "")
+        assert classified.title == "Platform requires sign-in or blocks cloud servers"
+        assert "login-walled links require local access" in (classified.hint or "")
 
     proxy_secret = "http://proxy-user:proxy-pass@proxy.internal:8888"
     settings = Settings(data_dir=tmp_path, upstream_proxy=proxy_secret)
@@ -747,11 +758,295 @@ def test_cloud_host_restricted_classification_and_proxy_setting(tmp_path: Path) 
             return {"title": "Proxied", "formats": []}
 
     with (
-        patch("app.prober.httpx.Client") as mock_http,
+        patch("app.security.socket.getaddrinfo", return_value=[(2, 1, 6, "", ("93.184.216.34", 443))]),
+        patch("app.prober.fetch_safe_head_sync", side_effect=RuntimeError("skip")),
         patch("app.prober.yt_dlp.YoutubeDL", CaptureYDL),
     ):
-        mock_http.return_value.__enter__.return_value.head.side_effect = RuntimeError("skip")
         res = _sync_probe("https://example.com/watch?v=1", False, settings)
         assert res.title == "Proxied"
         assert captured_opts[0]["proxy"] == proxy_secret
         assert proxy_secret not in res.model_dump_json()
+
+
+def test_image_probe_and_zero_disk_pillow_conversion(tmp_path: Path) -> None:
+    """Inspect an image URL and stream WebP/JPG conversions in memory with zero files on disk."""
+    import io
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.new("RGBA", (400, 200), (37, 99, 235, 180)).save(buf, format="PNG")
+    png_bytes = buf.getvalue()
+
+    class MockSyncResp:
+        status_code = 200
+        headers = {"content-type": "image/png", "content-length": str(len(png_bytes))}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def iter_bytes(self, _chunk_size: int = 65536):
+            yield png_bytes
+
+    class MockSyncClient:
+        def __init__(self, **_kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def head(self, *_args, **_kwargs):
+            return MockSyncResp()
+
+        def stream(self, *_args, **_kwargs):
+            return MockSyncResp()
+
+    class MockAsyncResp:
+        status_code = 200
+        headers = {"content-type": "image/png", "content-length": str(len(png_bytes))}
+
+        async def aiter_bytes(self, _chunk_size: int = 65536):
+            yield png_bytes
+
+        async def aclose(self):
+            return None
+
+    class MockAsyncClient:
+        def __init__(self, **_kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        def build_request(self, method, url, headers=None):
+            return {"method": method, "url": url, "headers": headers}
+
+        async def send(self, _req, stream=True):
+            return MockAsyncResp()
+
+    settings = Settings(data_dir=tmp_path)
+    app = create_app(settings)
+
+    with (
+        TestClient(app) as client,
+        patch("app.security.socket.getaddrinfo", return_value=[(2, 1, 6, "", ("93.184.216.34", 443))]),
+        patch("app.security.httpx.Client", MockSyncClient),
+        patch("app.streamer.httpx.AsyncClient", MockAsyncClient),
+    ):
+        probe_res = client.post("/api/probe", json={"url": "https://example.com/banner.png"})
+        assert probe_res.status_code == 200
+        probe = probe_res.json()
+        assert probe["source_type"] == "image"
+        assert probe["image_info"]["width"] == 400
+        assert probe["image_info"]["height"] == 200
+        assert probe["image_info"]["original_format"] == "png"
+        assert set(probe["image_info"]["output_formats"]) >= {"original", "png", "jpg", "webp"}
+
+        webp_res = client.post(
+            "/api/stream-download",
+            json={
+                "url": "https://example.com/banner.png",
+                "kind": "image",
+                "image_format": "webp",
+                "image_quality": 85,
+                "image_max_width": 200,
+                "title": "Sample Banner",
+            },
+        )
+        assert webp_res.status_code == 200
+        assert webp_res.headers["content-type"] == "image/webp"
+        assert "Sample-Banner.webp" in webp_res.headers["content-disposition"] or "Sample_Banner.webp" in webp_res.headers["content-disposition"] or ".webp" in webp_res.headers["content-disposition"]
+        with Image.open(io.BytesIO(webp_res.content)) as converted:
+            assert converted.format == "WEBP"
+            assert converted.size == (200, 100)
+
+        jpg_res = client.post(
+            "/api/stream-download",
+            json={
+                "url": "https://example.com/banner.png",
+                "kind": "image",
+                "image_format": "jpg",
+                "image_quality": 90,
+            },
+        )
+        assert jpg_res.status_code == 200
+        assert jpg_res.headers["content-type"] == "image/jpeg"
+        assert list(settings.jobs_dir.rglob("*")) == []
+
+
+def test_direct_mp3_ffmpeg_pipe_zero_disk_stream(tmp_path: Path) -> None:
+    """Stream MP3 audio directly from FFmpeg pipe:1 without writing any temp files in jobs_dir."""
+    import http.server
+    import json
+    import socketserver
+    import threading
+
+    synthetic_mp4 = tmp_path / "source_clip.mp4"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=duration=1.2:size=160x120:rate=24",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=1.2",
+            "-c:v",
+            "libx264",
+            "-c:a",
+            "aac",
+            str(synthetic_mp4),
+        ],
+        check=True,
+    )
+    payload_bytes = synthetic_mp4.read_bytes()
+
+    class MP4Handler(http.server.BaseHTTPRequestHandler):
+        def do_HEAD(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "video/mp4")
+            self.send_header("Content-Length", str(len(payload_bytes)))
+            self.end_headers()
+
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "video/mp4")
+            self.send_header("Content-Length", str(len(payload_bytes)))
+            self.end_headers()
+            self.wfile.write(payload_bytes)
+
+        def log_message(self, *_args):
+            return
+
+    class ThreadedHTTPServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
+        daemon_threads = True
+
+    server = ThreadedHTTPServer(("127.0.0.1", 0), MP4Handler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    settings = Settings(data_dir=tmp_path)
+    app = create_app(settings)
+    local_url = f"http://127.0.0.1:{port}/clip.mp4"
+
+    try:
+        with (
+            TestClient(app) as client,
+            patch("app.streamer.validate_external_url", return_value=local_url),
+            patch("app.streamer.fetch_safe_head_sync", return_value=(local_url, 200, {"content-type": "video/mp4"})),
+        ):
+            res = client.post(
+                "/api/stream-download",
+                json={
+                    "url": local_url,
+                    "kind": "audio",
+                    "container": "mp3",
+                    "audio_bitrate": "192k",
+                    "title": "Piped Track",
+                },
+            )
+            assert res.status_code == 200
+            assert res.headers["content-type"] == "audio/mpeg"
+            assert ".mp3" in res.headers["content-disposition"]
+            assert len(res.content) > 1000
+            assert list(settings.jobs_dir.rglob("*")) == []
+
+            out_mp3 = tmp_path / "piped.mp3"
+            out_mp3.write_bytes(res.content)
+            probe_out = subprocess.check_output(
+                ["ffprobe", "-v", "error", "-show_entries", "stream=codec_name", "-of", "json", str(out_mp3)],
+                text=True,
+            )
+            codecs = {s["codec_name"] for s in json.loads(probe_out).get("streams", [])}
+            assert "mp3" in codecs
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_ssrf_redirect_to_localhost_blocked_on_image_probe_and_stream_download(tmp_path: Path) -> None:
+    """Verify HTTP 302 redirects pointing to 127.0.0.1 are blocked during probe and stream-download."""
+
+    class RedirectSyncResp:
+        status_code = 302
+        headers = {"location": "http://127.0.0.1:8080/internal-secret.png"}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    class RedirectSyncClient:
+        def __init__(self, **_kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def head(self, *_args, **_kwargs):
+            return RedirectSyncResp()
+
+        def stream(self, *_args, **_kwargs):
+            return RedirectSyncResp()
+
+    class RedirectAsyncResp:
+        status_code = 302
+        headers = {"location": "http://127.0.0.1:8080/internal-secret.png"}
+
+        async def aclose(self):
+            return None
+
+    class RedirectAsyncClient:
+        def __init__(self, **_kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        def build_request(self, method, url, headers=None):
+            return {"method": method, "url": url, "headers": headers}
+
+        async def send(self, _req, stream=True):
+            return RedirectAsyncResp()
+
+    settings = Settings(data_dir=tmp_path)
+    app = create_app(settings)
+
+    with (
+        TestClient(app) as client,
+        patch("app.security.socket.getaddrinfo", return_value=[(2, 1, 6, "", ("93.184.216.34", 443))]),
+        patch("app.security.httpx.Client", RedirectSyncClient),
+        patch("app.streamer.httpx.AsyncClient", RedirectAsyncClient),
+    ):
+        probe_res = client.post("/api/probe", json={"url": "https://example.com/photo.png"})
+        assert probe_res.status_code == 400
+        assert probe_res.json()["error"]["code"] == "UNSAFE_URL"
+
+        stream_res = client.post(
+            "/api/stream-download",
+            json={"url": "https://example.com/photo.png", "kind": "image"},
+        )
+        assert stream_res.status_code == 400
+        assert stream_res.json()["error"]["code"] == "UNSAFE_URL"

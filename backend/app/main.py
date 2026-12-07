@@ -12,7 +12,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 
 from app.config import Settings, get_settings
-from app.job_manager import JobManager
+from app.job_manager import JobManager, LinkAlreadyConsumedError
 from app.models import (
     CreateJobRequest,
     CreateJobResponse,
@@ -20,9 +20,11 @@ from app.models import (
     JobRecord,
     ProbeRequest,
     ProbeResponse,
+    StreamDownloadRequest,
 )
 from app.prober import ProbeError, probe_media_url
-from app.security import UnsafePathError, UnsafeURLError, validate_external_url
+from app.security import UnsafePathError, UnsafeURLError, resolve_safe_redirect_async
+from app.streamer import build_content_disposition, handle_stream_download
 
 
 def _error_response(
@@ -70,7 +72,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         async def _reaper() -> None:
             while True:
-                await asyncio.sleep(300)
+                await asyncio.sleep(30)
                 await manager.cleanup_expired_jobs()
 
         reaper_task = asyncio.create_task(_reaper())
@@ -199,6 +201,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             cookies_txt=payload.cookies_txt,
         )
 
+    @app.post("/api/stream-download")
+    async def stream_download(payload: StreamDownloadRequest) -> StreamingResponse:
+        return await handle_stream_download(payload, cfg)
+
     @app.post("/api/jobs", response_model=CreateJobResponse, status_code=202)
     async def create_job(payload: CreateJobRequest) -> CreateJobResponse:
         try:
@@ -255,18 +261,51 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/api/jobs/{job_id}/download")
     async def download_job_output(
-        job: JobRecord = Depends(_require_job_access),
+        request: Request,
+        job_id: str,
+        token: str | None = Query(default=None),
         bundle: str | None = Query(default=None),
-    ) -> FileResponse:
+    ) -> Response:
+        supplied = _extract_job_token(request, token)
         force_zip = bundle == "zip"
-        resolved = manager.get_download_target(job.job_id, force_zip=force_zip)
-        if resolved is None:
-            raise HTTPException(status_code=404, detail="Completed output not available for this job.")
-        file_path, filename, mime_type = resolved
-        return FileResponse(
-            path=file_path,
-            filename=filename,
+        try:
+            file_path, filename, mime_type = manager.consume_download_target(
+                job_id,
+                supplied,
+                force_zip=force_zip,
+            )
+        except LinkAlreadyConsumedError:
+            return _error_response(
+                410,
+                "LINK_CONSUMED",
+                "This one-time download link has already been used and deleted from the server.",
+                title="Download link expired",
+                hint="Start a new download if you need another copy.",
+            )
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail="Unauthorized job access.") from exc
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail="Completed output not available for this job.") from exc
+
+        file_size = file_path.stat().st_size
+
+        def _iter_and_cleanup():
+            try:
+                with file_path.open("rb") as fh:
+                    while chunk := fh.read(65536):
+                        yield chunk
+            finally:
+                manager.delete_job(job_id)
+
+        return StreamingResponse(
+            _iter_and_cleanup(),
             media_type=mime_type,
+            headers={
+                "Content-Disposition": build_content_disposition(filename),
+                "Content-Length": str(file_size),
+                "Cache-Control": "no-store, max-age=0",
+                "X-Content-Type-Options": "nosniff",
+            },
         )
 
     @app.get("/api/jobs/{job_id}/file")
@@ -286,22 +325,35 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/api/thumbnail")
     async def proxy_thumbnail(url: str = Query(..., min_length=8, max_length=2048)) -> Response:
-        safe_url = validate_external_url(url)
-        async with httpx.AsyncClient(timeout=10.0, follow_redirects=False) as client:
+        async with httpx.AsyncClient(
+            timeout=10.0,
+            follow_redirects=False,
+            proxy=cfg.clean_upstream_proxy,
+        ) as client:
             try:
-                resp = await client.get(safe_url, headers={"User-Agent": "Downlodly/1.0"})
+                _final_url, resp = await resolve_safe_redirect_async(url, client, method="GET")
+            except UnsafeURLError:
+                raise
             except httpx.HTTPError as exc:
                 raise HTTPException(status_code=502, detail="Could not fetch thumbnail.") from exc
 
-        if resp.status_code != 200:
-            raise HTTPException(status_code=404, detail="Thumbnail unavailable.")
-        ctype = resp.headers.get("content-type", "").split(";")[0].strip().lower()
-        if not ctype.startswith("image/"):
-            raise HTTPException(status_code=422, detail="Remote URL did not return an image.")
-        if len(resp.content) > 6 * 1024 * 1024:
-            raise HTTPException(status_code=413, detail="Thumbnail exceeds size limit.")
+            try:
+                if resp.status_code != 200:
+                    raise HTTPException(status_code=404, detail="Thumbnail unavailable.")
+                ctype = resp.headers.get("content-type", "").split(";")[0].strip().lower()
+                if not ctype.startswith("image/"):
+                    raise HTTPException(status_code=422, detail="Remote URL did not return an image.")
+                buf = bytearray()
+                async for chunk in resp.aiter_bytes(65536):
+                    buf.extend(chunk)
+                    if len(buf) > 6 * 1024 * 1024:
+                        raise HTTPException(status_code=413, detail="Thumbnail exceeds size limit.")
+                data = bytes(buf)
+            finally:
+                await resp.aclose()
+
         return Response(
-            content=resp.content,
+            content=data,
             media_type=ctype,
             headers={
                 "Cache-Control": "public, max-age=3600",

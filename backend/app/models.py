@@ -58,8 +58,22 @@ class SuggestedMetadata(BaseModel):
     genre: str
 
 
+class ImageInfo(BaseModel):
+    width: int | None = None
+    height: int | None = None
+    original_format: str
+    filesize_bytes: int | None = None
+    preview_url: str
+    output_formats: list[str] = Field(
+        default_factory=lambda: ["original", "png", "jpg", "webp"]
+    )
+    resize_presets: list[str] = Field(
+        default_factory=lambda: ["original", "1920", "1080"]
+    )
+
+
 class ProbeResponse(BaseModel):
-    source_type: str  # "single" | "hls" | "playlist"
+    source_type: str  # "single" | "hls" | "playlist" | "audio" | "image"
     url: str
     webpage_url: str
     extractor: str
@@ -67,6 +81,7 @@ class ProbeResponse(BaseModel):
     uploader: str
     duration_seconds: float | None = None
     thumbnail_url: str | None = None
+    image_info: ImageInfo | None = None
     is_live: bool = False
     has_subtitles: bool = False
     formats: list[MediaFormatOption] = Field(default_factory=list)
@@ -188,6 +203,30 @@ class CreateJobResponse(BaseModel):
     created_at: datetime
     events_url: str
     download_url: str
+
+
+class StreamDownloadKind(str, Enum):
+    IMAGE = "image"
+    DIRECT = "direct"
+    AUDIO = "audio"
+    VIDEO = "video"
+
+
+class StreamDownloadRequest(BaseModel):
+    url: str = Field(..., min_length=4, max_length=2048)
+    kind: StreamDownloadKind
+    image_format: str = Field(default="original", pattern=r"^(original|png|jpg|jpeg|webp)$")
+    image_quality: int = Field(default=85, ge=10, le=100)
+    image_max_width: int | None = Field(default=None, ge=64, le=8192)
+    container: ContainerFormat = ContainerFormat.MP4
+    audio_bitrate: str = Field(default="320k", pattern=r"^(320k|256k|192k|128k)$")
+    format_id: str | None = Field(default=None, max_length=120)
+    quality_preset: str = Field(default="best", max_length=24)
+    title: str | None = Field(default=None, max_length=150)
+    artist: str | None = Field(default=None, max_length=120)
+    album: str | None = Field(default=None, max_length=120)
+    year: str | None = Field(default=None, max_length=12)
+    genre: str | None = Field(default=None, max_length=60)
 
 
 class HealthResponse(BaseModel):

@@ -4,7 +4,9 @@ import {
   fetchBackendWithColdStartRetry,
   forwardBackendError,
   getBackendBaseUrl,
+  isHttpsRequest,
   isValidJobId,
+  jobCookieName,
   readJobTokenFromRequest,
 } from "@/lib/backend";
 
@@ -42,7 +44,17 @@ export async function GET(
     );
 
     if (!upstream.ok || !upstream.body) {
-      return await forwardBackendError(upstream);
+      const errorRes = await forwardBackendError(upstream);
+      if (upstream.status === 410) {
+        errorRes.cookies.set(jobCookieName(id), "", {
+          httpOnly: true,
+          sameSite: "lax",
+          secure: isHttpsRequest(request),
+          path: `/api/jobs/${id}`,
+          maxAge: 0,
+        });
+      }
+      return errorRes;
     }
 
     const headers = new Headers();

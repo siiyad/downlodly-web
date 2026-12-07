@@ -4,6 +4,7 @@ import type {
   CreateJobResponse,
   JobRecord,
   ProbeResponse,
+  StreamDownloadRequest,
   StructuredErrorDetail,
 } from "./types";
 
@@ -124,6 +125,126 @@ export function getSingleFileUrl(jobId: string, relPath: string): string {
 
 export function getThumbnailProxyUrl(thumbUrl: string): string {
   return `/api/thumbnail?url=${encodeURIComponent(thumbUrl)}`;
+}
+
+function extractFilenameFromDisposition(
+  disposition: string | null,
+  fallback: string,
+): string {
+  if (disposition) {
+    const utf8Match = /filename\*=UTF-8''([^;]+)/i.exec(disposition);
+    if (utf8Match?.[1]) {
+      try {
+        return decodeURIComponent(utf8Match[1].trim().replace(/^"|"$/g, ""));
+      } catch {
+        // Fallback below
+      }
+    }
+    const asciiMatch = /filename="([^"]+)"/i.exec(disposition) || /filename=([^;]+)/i.exec(disposition);
+    if (asciiMatch?.[1]) {
+      const cleaned = asciiMatch[1].trim().replace(/^"|"$/g, "");
+      if (cleaned) return cleaned;
+    }
+  }
+  return fallback;
+}
+
+function triggerBlobDownload(blob: Blob, filename: string): void {
+  const objectUrl = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = objectUrl;
+  anchor.download = filename;
+  anchor.style.display = "none";
+  document.body.appendChild(anchor);
+  anchor.click();
+  document.body.removeChild(anchor);
+  window.setTimeout(() => {
+    URL.revokeObjectURL(objectUrl);
+  }, 1500);
+}
+
+async function consumeResponseAndSave(
+  res: Response,
+  fallbackFilename: string,
+  onProgress?: (loadedBytes: number, totalBytes: number | null) => void,
+): Promise<{ filename: string; bytes: number; mimeType: string }> {
+  const mimeType = res.headers.get("content-type") || "application/octet-stream";
+  const filename = extractFilenameFromDisposition(
+    res.headers.get("content-disposition"),
+    fallbackFilename,
+  );
+  const lengthHeader = res.headers.get("content-length");
+  const parsedLen = lengthHeader ? Number(lengthHeader) : NaN;
+  const totalBytes = Number.isFinite(parsedLen) && parsedLen > 0 ? parsedLen : null;
+
+  if (!res.body) {
+    const blob = await res.blob();
+    onProgress?.(blob.size, blob.size || totalBytes);
+    triggerBlobDownload(blob, filename);
+    return { filename, bytes: blob.size, mimeType };
+  }
+
+  const reader = res.body.getReader();
+  const chunks: Uint8Array<ArrayBuffer>[] = [];
+  let loadedBytes = 0;
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (value && value.byteLength > 0) {
+      chunks.push(new Uint8Array(value));
+      loadedBytes += value.byteLength;
+      onProgress?.(loadedBytes, totalBytes);
+    }
+  }
+
+  const blob = new Blob(chunks, { type: mimeType });
+  triggerBlobDownload(blob, filename);
+  return { filename, bytes: blob.size, mimeType };
+}
+
+export async function streamDirectDownload(
+  payload: StreamDownloadRequest,
+  options: {
+    fallbackFilename?: string;
+    onProgress?: (loadedBytes: number, totalBytes: number | null) => void;
+    signal?: AbortSignal;
+  } = {},
+): Promise<{ filename: string; bytes: number; mimeType: string }> {
+  const res = await fetch("/api/stream-download", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+    signal: options.signal,
+  });
+  if (!res.ok) throw await parseError(res);
+  return consumeResponseAndSave(
+    res,
+    options.fallbackFilename || "downlodly-media",
+    options.onProgress,
+  );
+}
+
+export async function downloadOneTimeJobFile(
+  jobId: string,
+  options: {
+    fallbackFilename?: string;
+    bundleZip?: boolean;
+    onProgress?: (loadedBytes: number, totalBytes: number | null) => void;
+    signal?: AbortSignal;
+  } = {},
+): Promise<{ filename: string; bytes: number; mimeType: string }> {
+  const res = await fetch(getDownloadUrl(jobId, options.bundleZip), {
+    method: "GET",
+    cache: "no-store",
+    signal: options.signal,
+  });
+  if (!res.ok) throw await parseError(res);
+  return consumeResponseAndSave(
+    res,
+    options.fallbackFilename || `downlodly-${jobId}`,
+    options.onProgress,
+  );
 }
 
 function isTerminalStage(status: JobRecord["status"]): boolean {

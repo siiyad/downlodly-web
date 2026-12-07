@@ -1,43 +1,55 @@
-"""Media stream probing and format extraction via direct ffprobe fast-path and yt-dlp."""
+"""Universal media stream and image inspector via Pillow, ffprobe fast-path, and yt-dlp."""
 
 from __future__ import annotations
 
 import asyncio
+import io
 import json
 import os
+import re
 import subprocess
 from datetime import datetime, timezone
 from pathlib import PurePosixPath
 from typing import Any
-from urllib.parse import unquote, urljoin, urlparse
+from urllib.parse import unquote, urlparse
 
-import httpx
 import yt_dlp
+from PIL import Image, ImageOps
 
 from app.config import Settings
 from app.errors import ClassifiedMediaError, classify_media_error
 from app.models import (
+    ImageInfo,
     MediaFormatOption,
     PlaylistEntryItem,
     ProbeResponse,
     SuggestedMetadata,
 )
-from app.security import UnsafeURLError, temporary_cookies_file, validate_external_url
-
-_DIRECT_MEDIA_EXTENSIONS = (
-    ".m3u8",
-    ".mp4",
-    ".webm",
-    ".mkv",
-    ".mov",
-    ".mp3",
-    ".m4a",
-    ".wav",
-    ".ogg",
-    ".flac",
-    ".opus",
-    ".aac",
+from app.security import (
+    UnsafeURLError,
+    fetch_safe_bytes_sync,
+    fetch_safe_head_sync,
+    temporary_cookies_file,
+    validate_external_url,
 )
+
+_IMAGE_EXTENSIONS = (".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif", ".svg")
+
+_IMAGE_MIME_MAP = {
+    "image/jpeg": "jpg",
+    "image/jpg": "jpg",
+    "image/png": "png",
+    "image/webp": "webp",
+    "image/gif": "gif",
+    "image/avif": "avif",
+    "image/svg+xml": "svg",
+}
+
+_AUDIO_EXTENSIONS = (".mp3", ".m4a", ".wav", ".ogg", ".flac", ".opus", ".aac")
+
+_VIDEO_HLS_EXTENSIONS = (".m3u8", ".mp4", ".webm", ".mkv", ".mov")
+
+_DIRECT_MEDIA_EXTENSIONS = _VIDEO_HLS_EXTENSIONS + _AUDIO_EXTENSIONS
 
 _HLS_CONTENT_TYPES = {
     "application/vnd.apple.mpegurl",
@@ -141,17 +153,19 @@ def _build_format_label(fmt: dict[str, Any], kind: str) -> str:
     if kind in ("video_audio", "video_only", "hls"):
         if height:
             res = f"{height}p"
+            if height >= 2160:
+                res += " 4K"
+            elif height >= 720:
+                res += " HD"
             if fps and fps > 30:
-                res += f"{int(round(fps))}"
+                res += f" {int(round(fps))}fps"
             parts.append(res)
         elif fmt.get("resolution") and fmt.get("resolution") != "audio only":
             parts.append(str(fmt["resolution"]))
         else:
             parts.append("Video")
         parts.append(ext)
-        if kind == "video_only":
-            parts.append("auto-mux audio")
-        elif kind == "hls":
+        if kind == "hls":
             parts.append("HLS")
     else:
         abr = fmt.get("abr") or tbr
@@ -222,76 +236,164 @@ def _deduplicate_formats(raw_formats: list[dict[str, Any]]) -> list[MediaFormatO
     return ordered
 
 
-def _has_direct_extension(url: str) -> bool:
-    path = urlparse(url).path.lower()
-    return any(path.endswith(ext) for ext in _DIRECT_MEDIA_EXTENSIONS)
+def _has_image_extension(url: str) -> bool:
+    return urlparse(url).path.lower().endswith(_IMAGE_EXTENSIONS)
 
 
-def _is_direct_content_type(content_type: str) -> bool:
-    ctype = content_type.split(";", 1)[0].strip().lower()
+def _has_direct_media_extension(url: str) -> bool:
+    return urlparse(url).path.lower().endswith(_DIRECT_MEDIA_EXTENSIONS)
+
+
+def _has_audio_extension(url: str) -> bool:
+    return urlparse(url).path.lower().endswith(_AUDIO_EXTENSIONS)
+
+
+def _clean_content_type(raw_ct: str) -> str:
+    return raw_ct.split(";", 1)[0].strip().lower()
+
+
+def _is_direct_media_content_type(content_type: str) -> bool:
+    ctype = _clean_content_type(content_type)
     return ctype.startswith(("video/", "audio/")) or ctype in _HLS_CONTENT_TYPES
 
 
-def _inspect_direct_url_headers(
+def _inspect_url_headers(
     url: str, settings: Settings
-) -> tuple[str, str, int | None, bool]:
-    """Perform an SSRF-safe HEAD (or fallback header GET) to detect direct media streams."""
-    current = url
-    proxy = settings.clean_upstream_proxy
-    headers = {"User-Agent": "Downlodly/1.0"}
-
+) -> tuple[str, int, str, int | None]:
+    """SSRF-safe HEAD/GET header check returning (final_url, status, content_type, content_length)."""
     try:
-        with httpx.Client(timeout=5.0, follow_redirects=False, proxy=proxy) as client:
-            for _ in range(4):
-                resp = client.head(current, headers=headers)
-                if resp.status_code in (405, 501):
-                    with client.stream("GET", current, headers=headers) as stream_resp:
-                        resp = stream_resp
-                        if resp.status_code in (301, 302, 303, 307, 308):
-                            loc = resp.headers.get("location")
-                            if not loc:
-                                break
-                            current = validate_external_url(urljoin(current, loc))
-                            continue
-                        ctype = resp.headers.get("content-type", "")
-                        clen_raw = resp.headers.get("content-length")
-                        clen = int(clen_raw) if clen_raw and clen_raw.isdigit() else None
-                        return current, ctype, clen, _has_direct_extension(current) or _is_direct_content_type(ctype)
-
-                if resp.status_code in (301, 302, 303, 307, 308):
-                    loc = resp.headers.get("location")
-                    if not loc:
-                        break
-                    current = validate_external_url(urljoin(current, loc))
-                    continue
-
-                ctype = resp.headers.get("content-type", "")
-                clen_raw = resp.headers.get("content-length")
-                clen = int(clen_raw) if clen_raw and clen_raw.isdigit() else None
-                is_direct = _has_direct_extension(current) or _is_direct_content_type(ctype)
-                return current, ctype, clen, is_direct
+        final_url, status, headers = fetch_safe_head_sync(
+            url,
+            timeout=5.0,
+            proxy=settings.clean_upstream_proxy,
+        )
+        lower_headers = {k.lower(): v for k, v in headers.items()}
+        ctype = _clean_content_type(lower_headers.get("content-type", ""))
+        clen_raw = lower_headers.get("content-length")
+        clen = int(clen_raw) if clen_raw and clen_raw.isdigit() else None
+        return final_url, status, ctype, clen
     except UnsafeURLError:
         raise
     except Exception:
-        pass
+        return url, 0, "", None
 
-    return current, "", None, _has_direct_extension(current)
+
+def _probe_image_in_memory(
+    url: str,
+    final_url: str,
+    content_type: str,
+    settings: Settings,
+) -> ProbeResponse | None:
+    """Inspect a direct image URL in memory via Pillow without touching disk."""
+    try:
+        resolved_url, status, headers, raw_bytes = fetch_safe_bytes_sync(
+            final_url,
+            max_bytes=25 * 1024 * 1024,
+            timeout=12.0,
+            proxy=settings.clean_upstream_proxy,
+        )
+    except UnsafeURLError:
+        raise
+    except ValueError as exc:
+        raise ProbeError("IMAGE_TOO_LARGE", str(exc), status_code=413, title="Image too large") from exc
+    except Exception:
+        return None
+
+    if status != 200 or not raw_bytes:
+        return None
+
+    lower_headers = {k.lower(): v for k, v in headers.items()}
+    ctype = _clean_content_type(lower_headers.get("content-type", "")) or content_type
+    if ctype.startswith("text/html"):
+        return None
+
+    parsed = urlparse(url)
+    stem = unquote(PurePosixPath(parsed.path).stem or "").strip() or (parsed.hostname or "image")
+    domain_host = (parsed.hostname or "Open Image").replace("www.", "")
+    width: int | None = None
+    height: int | None = None
+    orig_fmt = _IMAGE_MIME_MAP.get(ctype, "")
+
+    if ctype == "image/svg+xml" or parsed.path.lower().endswith(".svg"):
+        orig_fmt = "svg"
+        text = raw_bytes[:16384].decode("utf-8", errors="ignore")
+        vb_match = re.search(r'viewBox\s*=\s*["\']\s*[\d.-]+\s+[\d.-]+\s+([\d.]+)\s+([\d.]+)', text)
+        if vb_match:
+            width = int(float(vb_match.group(1)))
+            height = int(float(vb_match.group(2)))
+        output_formats = ["original"]
+        resize_presets = ["original"]
+    else:
+        try:
+            with Image.open(io.BytesIO(raw_bytes)) as img:
+                transposed = ImageOps.exif_transpose(img)
+                width, height = transposed.size
+                raw_pil_fmt = (img.format or "").lower()
+                if raw_pil_fmt == "jpeg":
+                    orig_fmt = "jpg"
+                elif raw_pil_fmt:
+                    orig_fmt = raw_pil_fmt
+        except Exception:
+            if not ctype.startswith("image/"):
+                return None
+
+        if not orig_fmt:
+            ext = PurePosixPath(parsed.path).suffix.lower().lstrip(".")
+            orig_fmt = "jpg" if ext == "jpeg" else (ext or "png")
+        output_formats = ["original", "png", "jpg", "webp"]
+        resize_presets = ["original", "1920", "1080"]
+
+    return ProbeResponse(
+        source_type="image",
+        url=url,
+        webpage_url=url,
+        extractor="Image",
+        title=stem,
+        uploader=domain_host,
+        duration_seconds=None,
+        thumbnail_url=resolved_url,
+        image_info=ImageInfo(
+            width=width,
+            height=height,
+            original_format=orig_fmt,
+            filesize_bytes=len(raw_bytes),
+            preview_url=resolved_url,
+            output_formats=output_formats,
+            resize_presets=resize_presets,
+        ),
+        is_live=False,
+        has_subtitles=False,
+        formats=[],
+        entries=[],
+        suggested_metadata=SuggestedMetadata(
+            title=stem,
+            artist=domain_host,
+            album="Images",
+            year=str(datetime.now(timezone.utc).year),
+            genre="Image",
+        ),
+    )
 
 
 def _check_hls_manifest_drm(url: str, settings: Settings) -> None:
     """Inspect HLS playlist headers for DRM signaling before invoking ffprobe."""
-    proxy = settings.clean_upstream_proxy
     try:
-        with httpx.Client(timeout=6.0, follow_redirects=False, proxy=proxy) as client:
-            resp = client.get(url, headers={"User-Agent": "Downlodly/1.0"})
-            if resp.status_code != 200:
-                return
-            snippet = resp.text[:131072].lower()
-            if any(marker in snippet for marker in _HLS_DRM_MARKERS):
-                raise ProbeError.from_classified(
-                    classify_media_error("drm protected stream", context="inspect")
-                )
+        _final, status, _headers, raw_bytes = fetch_safe_bytes_sync(
+            url,
+            max_bytes=512 * 1024,
+            timeout=6.0,
+            proxy=settings.clean_upstream_proxy,
+        )
+        if status != 200 or not raw_bytes:
+            return
+        snippet = raw_bytes[:131072].decode("utf-8", errors="ignore").lower()
+        if any(marker in snippet for marker in _HLS_DRM_MARKERS):
+            raise ProbeError.from_classified(
+                classify_media_error("drm protected stream", context="inspect")
+            )
     except ProbeError:
+        raise
+    except UnsafeURLError:
         raise
     except Exception:
         return
@@ -342,7 +444,7 @@ def _probe_direct_via_ffprobe(
     settings: Settings,
 ) -> ProbeResponse | None:
     """Fast-path probe for direct media files and open HLS playlists via ffprobe."""
-    ctype_lower = content_type.split(";", 1)[0].strip().lower()
+    ctype_lower = _clean_content_type(content_type)
     is_hls_hint = urlparse(url).path.lower().endswith(".m3u8") or ctype_lower in _HLS_CONTENT_TYPES
     if is_hls_hint:
         _check_hls_manifest_drm(url, settings)
@@ -406,6 +508,7 @@ def _probe_direct_via_ffprobe(
 
     has_subtitles = any(s.get("codec_type") == "subtitle" for s in streams)
     formats: list[MediaFormatOption] = []
+    has_video_anywhere = any(s.get("codec_type") == "video" for s in streams)
 
     if programs:
         by_height: dict[int, MediaFormatOption] = {}
@@ -415,6 +518,8 @@ def _probe_direct_via_ffprobe(
             aud = next((s for s in prog_streams if s.get("codec_type") == "audio"), None)
             if not vid and not aud:
                 continue
+            if vid:
+                has_video_anywhere = True
             tags = prog.get("tags") or {}
             bitrate_raw = tags.get("variant_bitrate") or (vid or aud or {}).get("bit_rate")
             try:
@@ -428,10 +533,11 @@ def _probe_direct_via_ffprobe(
                 fps = _parse_fps(vid.get("avg_frame_rate") or vid.get("r_frame_rate"))
                 vcodec = str(vid.get("codec_name")) if vid.get("codec_name") else None
                 acodec = str(aud.get("codec_name")) if aud and aud.get("codec_name") else None
+                quality_tag = f"{height}p 4K" if height >= 2160 else (f"{height}p HD" if height >= 720 else f"{height}p")
                 option = MediaFormatOption(
                     format_id=f"ffprobe-h{height}",
                     ext="mp4",
-                    label=f"{height}p / MP4 / HLS",
+                    label=f"{quality_tag} / MP4 / HLS",
                     kind="hls" if is_hls else "video_audio",
                     resolution=f"{width}x{height}" if width else f"{height}p",
                     height=height,
@@ -476,7 +582,12 @@ def _probe_direct_via_ffprobe(
             fps = _parse_fps(vid.get("avg_frame_rate") or vid.get("r_frame_rate"))
             kind = "hls" if is_hls else ("video_audio" if aud else "video_only")
             res_str = f"{width}x{height}" if width and height else (f"{height}p" if height else None)
-            label_res = f"{height}p" if height else "Video"
+            label_res = (
+                f"{height}p 4K" if height and height >= 2160
+                else f"{height}p HD" if height and height >= 720
+                else f"{height}p" if height
+                else "Video"
+            )
             formats.append(
                 MediaFormatOption(
                     format_id="direct",
@@ -504,7 +615,7 @@ def _probe_direct_via_ffprobe(
                     height=None,
                     fps=None,
                     vcodec=None,
-                    acodec=str(aud.get("codec_name")) if aud.get("codec_name") else None,
+                    acodec=str(aud.get("codec_name")) if aud and aud.get("codec_name") else None,
                     tbr_kbps=tbr_kbps,
                     filesize_bytes=filesize_bytes,
                     protocol="m3u8_native" if is_hls else "https",
@@ -523,8 +634,15 @@ def _probe_direct_via_ffprobe(
     year = raw_date[:4] if len(raw_date) >= 4 and raw_date[:4].isdigit() else str(datetime.now(timezone.utc).year)
     genre = str(tags.get("genre") or "Media").strip() or "Media"
 
+    is_audio_only = (
+        not is_hls
+        and not has_video_anywhere
+        and (_has_audio_extension(url) or ctype_lower.startswith("audio/"))
+    )
+    source_type = "hls" if is_hls else ("audio" if is_audio_only else "single")
+
     return ProbeResponse(
-        source_type="hls" if is_hls else "single",
+        source_type=source_type,
         url=url,
         webpage_url=url,
         extractor="Direct",
@@ -532,6 +650,7 @@ def _probe_direct_via_ffprobe(
         uploader=uploader,
         duration_seconds=duration_sec,
         thumbnail_url=None,
+        image_info=None,
         is_live=is_hls and duration_sec is None,
         has_subtitles=has_subtitles,
         formats=formats,
@@ -552,15 +671,23 @@ def _sync_probe(
     settings: Settings,
     cookies_txt: str | None = None,
 ) -> ProbeResponse:
-    # 1. Direct media & HLS fast-path via ffprobe (avoids yt-dlp overhead on direct streams)
+    # 1. Inspect URL headers safely (resolves redirects with SSRF validation on every hop)
     if not cookies_txt:
-        final_url, content_type, content_length, is_direct = _inspect_direct_url_headers(url, settings)
-        if is_direct:
+        final_url, status, content_type, content_length = _inspect_url_headers(url, settings)
+
+        # 1a. Image fast-path (Pillow in-memory)
+        if status in (0, 200) and (content_type in _IMAGE_MIME_MAP or content_type.startswith("image/") or _has_image_extension(final_url)):
+            image_res = _probe_image_in_memory(url, final_url, content_type, settings)
+            if image_res is not None:
+                return image_res
+
+        # 1b. Direct media & HLS fast-path via ffprobe
+        if status in (0, 200, 206) and (_has_direct_media_extension(final_url) or _is_direct_media_content_type(content_type)):
             direct_res = _probe_direct_via_ffprobe(final_url, content_type, content_length, settings)
             if direct_res is not None:
                 return direct_res
 
-    # 2. Fallback to yt-dlp for supported public webpage links
+    # 2. Fallback to yt-dlp for supported public webpage video / social / Reel links
     ydl_opts: dict[str, Any] = {
         "quiet": True,
         "no_warnings": True,
@@ -649,6 +776,8 @@ def _sync_probe(
 
     formats = _deduplicate_formats(list(info.get("formats") or []))
     subtitles = info.get("subtitles") or info.get("automatic_captions") or {}
+    if source_type == "single" and formats and all(f.kind == "audio_only" for f in formats):
+        source_type = "audio"
 
     return ProbeResponse(
         source_type=source_type,
@@ -659,6 +788,7 @@ def _sync_probe(
         uploader=uploader,
         duration_seconds=float(info["duration"]) if info.get("duration") else None,
         thumbnail_url=_pick_thumbnail(info),
+        image_info=None,
         is_live=bool(info.get("is_live")),
         has_subtitles=bool(subtitles),
         formats=formats,

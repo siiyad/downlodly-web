@@ -66,6 +66,7 @@ export function removeFromLocalHistory(jobId: string): JobRecord[] {
 }
 
 export function isHistoryFileAvailable(job: JobRecord): boolean {
+  if (job.consumed) return false;
   if (job.status !== "completed" || !job.outputs || job.outputs.length === 0) {
     return false;
   }

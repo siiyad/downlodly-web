@@ -10,8 +10,10 @@ import {
   cancelJob,
   createJob,
   deleteJob,
+  downloadOneTimeJobFile,
   getJob,
   inspectMediaUrl,
+  streamDirectDownload,
   subscribeJobEvents,
 } from "@/lib/api";
 import {
@@ -22,8 +24,11 @@ import {
 } from "@/lib/history";
 import type {
   CreateJobRequest,
+  DirectStreamState,
+  JobDeliveryStatus,
   JobRecord,
   ProbeResponse,
+  StreamDownloadRequest,
   StructuredErrorDetail,
 } from "@/lib/types";
 
@@ -37,12 +42,23 @@ export default function HomePage() {
   const [probeData, setProbeData] = useState<ProbeResponse | null>(null);
 
   const [activeJob, setActiveJob] = useState<JobRecord | null>(null);
+  const [jobDeliveryStatus, setJobDeliveryStatus] =
+    useState<JobDeliveryStatus>("idle");
+  const [jobDeliveryMessage, setJobDeliveryMessage] = useState<string | null>(
+    null,
+  );
+  const [directStream, setDirectStream] = useState<DirectStreamState | null>(
+    null,
+  );
+
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isWakingEngine, setIsWakingEngine] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
 
   const activeSubRef = useRef<(() => void) | null>(null);
+  const streamAbortRef = useRef<AbortController | null>(null);
   const wakingTimerRef = useRef<number | null>(null);
+  const consumedJobIdsRef = useRef<Set<string>>(new Set());
 
   const stopWakingTimer = useCallback(() => {
     if (wakingTimerRef.current !== null) {
@@ -66,6 +82,13 @@ export default function HomePage() {
     }
   }, []);
 
+  const abortDirectStream = useCallback(() => {
+    if (streamAbortRef.current) {
+      streamAbortRef.current.abort();
+      streamAbortRef.current = null;
+    }
+  }, []);
+
   useEffect(() => {
     const timer = window.setTimeout(() => {
       setHistoryItems(loadLocalHistory());
@@ -74,12 +97,50 @@ export default function HomePage() {
       window.clearTimeout(timer);
       stopWakingTimer();
       stopSubscription();
+      abortDirectStream();
     };
-  }, [stopSubscription, stopWakingTimer]);
+  }, [abortDirectStream, stopSubscription, stopWakingTimer]);
+
+  const deliverOneTimeJob = useCallback(async (job: JobRecord) => {
+    if (!job.outputs || job.outputs.length === 0) return;
+    setJobDeliveryStatus("saving");
+    setJobDeliveryMessage(null);
+
+    try {
+      const bundleZip = job.outputs.length > 1;
+      const fallback = bundleZip
+        ? `downlodly-${job.job_id}.zip`
+        : job.outputs[0]?.filename || `downlodly-${job.job_id}`;
+      await downloadOneTimeJobFile(job.job_id, {
+        fallbackFilename: fallback,
+        bundleZip,
+      });
+      setJobDeliveryStatus("saved");
+      setHistoryItems(upsertLocalHistory({ ...job, consumed: true }));
+    } catch (err) {
+      if (err instanceof ApiClientError && err.status === 410) {
+        setJobDeliveryStatus("expired");
+        setJobDeliveryMessage(err.message);
+        setHistoryItems(upsertLocalHistory({ ...job, consumed: true }));
+      } else {
+        consumedJobIdsRef.current.delete(job.job_id);
+        setJobDeliveryStatus("error");
+        setJobDeliveryMessage(
+          err instanceof Error
+            ? err.message
+            : "Could not finish one-time download. Click Save File to retry.",
+        );
+      }
+    }
+  }, []);
 
   async function handleInspect(targetUrl: string) {
     stopSubscription();
+    abortDirectStream();
     setActiveJob(null);
+    setDirectStream(null);
+    setJobDeliveryStatus("idle");
+    setJobDeliveryMessage(null);
     setIsProbing(true);
     setProbeError(null);
     setSubmitError(null);
@@ -105,10 +166,133 @@ export default function HomePage() {
     }
   }
 
+  async function handleStartStreamDownload(
+    payload: StreamDownloadRequest,
+    meta: { title: string; container: string; formatLabel: string },
+  ) {
+    stopSubscription();
+    abortDirectStream();
+    setActiveJob(null);
+    setJobDeliveryStatus("idle");
+    setJobDeliveryMessage(null);
+    setSubmitError(null);
+    setIsSubmitting(true);
+    startWakingTimer();
+
+    const controller = new AbortController();
+    streamAbortRef.current = controller;
+    const streamId = `stream-${Date.now().toString(36)}`;
+
+    setDirectStream({
+      id: streamId,
+      title: meta.title,
+      formatLabel: meta.formatLabel,
+      container: meta.container,
+      status: "streaming",
+      loadedBytes: 0,
+      totalBytes: null,
+    });
+
+    try {
+      const result = await streamDirectDownload(payload, {
+        fallbackFilename: meta.title,
+        signal: controller.signal,
+        onProgress: (loadedBytes, totalBytes) => {
+          stopWakingTimer();
+          setIsSubmitting(false);
+          setDirectStream((prev) =>
+            prev && prev.id === streamId
+              ? { ...prev, loadedBytes, totalBytes }
+              : prev,
+          );
+        },
+      });
+
+      setDirectStream((prev) =>
+        prev && prev.id === streamId
+          ? {
+              ...prev,
+              status: "completed",
+              loadedBytes: result.bytes,
+              totalBytes: result.bytes,
+              filename: result.filename,
+            }
+          : prev,
+      );
+
+      const nowIso = new Date().toISOString();
+      const historyEntry: JobRecord = {
+        job_id: streamId,
+        status: "completed",
+        mode: payload.kind === "audio" ? "audio" : "video",
+        container: meta.container.toLowerCase(),
+        title: meta.title,
+        percent: 100,
+        speed_bps: null,
+        eta_seconds: 0,
+        downloaded_bytes: result.bytes,
+        total_bytes: result.bytes,
+        current_item_index: 1,
+        total_items: 1,
+        items: [],
+        outputs: [
+          {
+            relative_path: result.filename,
+            filename: result.filename,
+            size_bytes: result.bytes,
+            mime_type: result.mimeType,
+            sha256: "",
+            embedded_tags: {},
+          },
+        ],
+        zip_ready: false,
+        zip_size_bytes: null,
+        error: null,
+        created_at: nowIso,
+        updated_at: nowIso,
+        expires_at: nowIso,
+        organization_template: "flat",
+        fromLocalHistory: true,
+        consumed: true,
+      };
+      setHistoryItems(upsertLocalHistory(historyEntry));
+    } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") {
+        setDirectStream((prev) =>
+          prev && prev.id === streamId ? { ...prev, status: "cancelled" } : prev,
+        );
+      } else {
+        const detail: StructuredErrorDetail =
+          err instanceof ApiClientError
+            ? err.toStructured()
+            : {
+                code: "STREAM_ERROR",
+                title: "Stream interrupted",
+                message: "Could not finish streaming this media item. Try again shortly.",
+              };
+        setDirectStream((prev) =>
+          prev && prev.id === streamId
+            ? { ...prev, status: "failed", error: detail }
+            : prev,
+        );
+      }
+    } finally {
+      if (streamAbortRef.current === controller) {
+        streamAbortRef.current = null;
+      }
+      stopWakingTimer();
+      setIsSubmitting(false);
+    }
+  }
+
   async function handleStartTransfer(payload: CreateJobRequest) {
     setIsSubmitting(true);
     setSubmitError(null);
+    setDirectStream(null);
+    setJobDeliveryStatus("idle");
+    setJobDeliveryMessage(null);
     stopSubscription();
+    abortDirectStream();
     startWakingTimer();
 
     try {
@@ -136,7 +320,7 @@ export default function HomePage() {
         error: null,
         created_at: created.created_at,
         updated_at: created.created_at,
-        expires_at: new Date(Date.now() + 7200 * 1000).toISOString(),
+        expires_at: new Date(Date.now() + 120 * 1000).toISOString(),
         organization_template: payload.organization.folder_template,
       };
       setActiveJob(initialJob);
@@ -149,7 +333,17 @@ export default function HomePage() {
           updated.status === "cancelled"
         ) {
           stopSubscription();
-          setHistoryItems(upsertLocalHistory(updated));
+          if (
+            updated.status === "completed" &&
+            updated.outputs.length > 0 &&
+            !consumedJobIdsRef.current.has(updated.job_id)
+          ) {
+            consumedJobIdsRef.current.add(updated.job_id);
+            setHistoryItems(upsertLocalHistory(updated));
+            void deliverOneTimeJob(updated);
+          } else {
+            setHistoryItems(upsertLocalHistory(updated));
+          }
         }
       };
 
@@ -188,7 +382,9 @@ export default function HomePage() {
   }
 
   function handleRemoveHistoryItem(jobId: string) {
-    void deleteJob(jobId).catch(() => undefined);
+    if (!jobId.startsWith("stream-")) {
+      void deleteJob(jobId).catch(() => undefined);
+    }
     setHistoryItems(removeFromLocalHistory(jobId));
   }
 
@@ -199,14 +395,18 @@ export default function HomePage() {
 
   function handleResetHome() {
     stopSubscription();
+    abortDirectStream();
     setActiveJob(null);
+    setDirectStream(null);
+    setJobDeliveryStatus("idle");
+    setJobDeliveryMessage(null);
     setProbeData(null);
     setProbeError(null);
     setSubmitError(null);
     setUrlInput("");
   }
 
-  const hasWorkspace = Boolean(probeData || isProbing || activeJob);
+  const hasWorkspace = Boolean(probeData || isProbing || activeJob || directStream);
 
   return (
     <div id="top" className="min-h-dvh flex flex-col bg-white text-[#0f172a]">
@@ -236,15 +436,25 @@ export default function HomePage() {
             key={probeData?.url ?? "empty"}
             probe={probeData}
             activeJob={activeJob}
+            jobDeliveryStatus={jobDeliveryStatus}
+            jobDeliveryMessage={jobDeliveryMessage}
+            directStream={directStream}
             isProbing={isProbing}
             isWakingEngine={isWakingEngine}
             isSubmitting={isSubmitting}
             submitError={submitError}
             onStartTransfer={handleStartTransfer}
+            onStartStreamDownload={handleStartStreamDownload}
+            onDownloadJobNow={deliverOneTimeJob}
+            onCancelDirectStream={abortDirectStream}
             onCancelJob={handleCancelJob}
             onResetJobView={() => {
               stopSubscription();
+              abortDirectStream();
               setActiveJob(null);
+              setDirectStream(null);
+              setJobDeliveryStatus("idle");
+              setJobDeliveryMessage(null);
             }}
           />
         </div>

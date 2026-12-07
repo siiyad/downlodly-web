@@ -1,0 +1,515 @@
+"""Zero-disk direct streaming pipe for images, progressive media, and FFmpeg pipe:1."""
+
+from __future__ import annotations
+
+import asyncio
+import io
+import os
+import subprocess
+from pathlib import PurePosixPath
+from typing import Any, AsyncIterator
+from urllib.parse import quote, unquote, urlparse
+
+import httpx
+import yt_dlp
+from fastapi import HTTPException
+from fastapi.responses import StreamingResponse
+from PIL import Image, ImageOps
+
+from app.config import Settings
+from app.errors import classify_media_error
+from app.models import ContainerFormat, StreamDownloadKind, StreamDownloadRequest
+from app.prober import ProbeError
+from app.security import (
+    UnsafeURLError,
+    fetch_safe_head_sync,
+    resolve_safe_redirect_async,
+    sanitize_segment,
+    validate_external_url,
+)
+
+_MAX_IMAGE_BYTES = 25 * 1024 * 1024
+
+_AUDIO_CONTAINERS = {
+    ContainerFormat.MP3,
+    ContainerFormat.M4A,
+    ContainerFormat.FLAC,
+    ContainerFormat.OPUS,
+    ContainerFormat.WAV,
+}
+
+_MIME_TYPES = {
+    "mp4": "video/mp4",
+    "mkv": "video/x-matroska",
+    "webm": "video/webm",
+    "mov": "video/quicktime",
+    "mp3": "audio/mpeg",
+    "m4a": "audio/mp4",
+    "flac": "audio/flac",
+    "opus": "audio/opus",
+    "wav": "audio/wav",
+    "ogg": "audio/ogg",
+    "png": "image/png",
+    "jpg": "image/jpeg",
+    "jpeg": "image/jpeg",
+    "webp": "image/webp",
+    "gif": "image/gif",
+    "avif": "image/avif",
+    "svg": "image/svg+xml",
+}
+
+_DIRECT_EXTENSIONS = (
+    ".m3u8",
+    ".mp4",
+    ".webm",
+    ".mkv",
+    ".mov",
+    ".mp3",
+    ".m4a",
+    ".wav",
+    ".ogg",
+    ".flac",
+    ".opus",
+    ".aac",
+)
+
+
+def _content_disposition(filename: str) -> str:
+    ascii_name = filename.encode("ascii", "ignore").decode("ascii").strip() or "download"
+    ascii_name = ascii_name.replace('"', "")
+    utf8_name = quote(filename)
+    return f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{utf8_name}"
+
+
+build_content_disposition = _content_disposition
+
+
+def _build_filename(title: str | None, url: str, ext: str) -> str:
+    stem_fallback = unquote(PurePosixPath(urlparse(url).path).stem or "").strip() or "downlodly-media"
+    clean_stem = sanitize_segment(title or stem_fallback, "downlodly-media", max_len=90)
+    clean_ext = ext.lower().lstrip(".") or "bin"
+    return f"{clean_stem}.{clean_ext}"
+
+
+async def _fetch_safe_image_bytes(url: str, settings: Settings) -> tuple[str, str, bytes]:
+    async with httpx.AsyncClient(
+        timeout=15.0,
+        follow_redirects=False,
+        proxy=settings.clean_upstream_proxy,
+    ) as client:
+        final_url, resp = await resolve_safe_redirect_async(url, client, method="GET")
+        try:
+            if resp.status_code != 200:
+                raise HTTPException(status_code=404, detail="Image source unavailable.")
+            ctype = resp.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+            if ctype.startswith("text/html"):
+                raise HTTPException(status_code=422, detail="URL did not return an image.")
+            buf = bytearray()
+            async for chunk in resp.aiter_bytes(65536):
+                buf.extend(chunk)
+                if len(buf) > _MAX_IMAGE_BYTES:
+                    raise HTTPException(status_code=413, detail="Image exceeds 25 MB limit.")
+            return final_url, ctype, bytes(buf)
+        finally:
+            await resp.aclose()
+
+
+async def stream_image_download(
+    payload: StreamDownloadRequest,
+    settings: Settings,
+) -> StreamingResponse:
+    """Fetch, optionally convert/resize in-memory via Pillow, and stream zero-disk image."""
+    final_url, ctype, raw_bytes = await _fetch_safe_image_bytes(payload.url, settings)
+    if not raw_bytes:
+        raise HTTPException(status_code=422, detail="Image source returned empty data.")
+
+    is_svg = ctype == "image/svg+xml" or urlparse(final_url).path.lower().endswith(".svg")
+    req_fmt = payload.image_format.lower()
+
+    if req_fmt == "original" and payload.image_max_width is None:
+        ext = "svg" if is_svg else _MIME_TYPES_REVERSE.get(ctype) or PurePosixPath(urlparse(final_url).path).suffix.lower().lstrip(".") or "png"
+        if ext == "jpeg":
+            ext = "jpg"
+        mime = ctype if ctype.startswith("image/") else _MIME_TYPES.get(ext, "application/octet-stream")
+        out_bytes = raw_bytes
+    else:
+        if is_svg:
+            raise HTTPException(
+                status_code=422,
+                detail="SVG vector images can only be downloaded in Original format.",
+            )
+        out_bytes, ext, mime = await asyncio.to_thread(
+            _convert_image_in_memory,
+            raw_bytes,
+            req_fmt,
+            payload.image_quality,
+            payload.image_max_width,
+        )
+
+    filename = _build_filename(payload.title, payload.url, ext)
+
+    async def _chunk_iter() -> AsyncIterator[bytes]:
+        view = memoryview(out_bytes)
+        for offset in range(0, len(view), 65536):
+            yield bytes(view[offset : offset + 65536])
+
+    return StreamingResponse(
+        _chunk_iter(),
+        media_type=mime,
+        headers={
+            "Content-Disposition": _content_disposition(filename),
+            "Content-Length": str(len(out_bytes)),
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+_MIME_TYPES_REVERSE = {
+    "image/png": "png",
+    "image/jpeg": "jpg",
+    "image/jpg": "jpg",
+    "image/webp": "webp",
+    "image/gif": "gif",
+    "image/avif": "avif",
+    "image/svg+xml": "svg",
+}
+
+
+def _convert_image_in_memory(
+    raw_bytes: bytes,
+    target_fmt: str,
+    quality: int,
+    max_width: int | None,
+) -> tuple[bytes, str, str]:
+    with Image.open(io.BytesIO(raw_bytes)) as src:
+        img = ImageOps.exif_transpose(src)
+        orig_fmt = (src.format or "PNG").upper()
+
+        if max_width is not None and img.width > max_width:
+            ratio = max_width / float(img.width)
+            new_h = max(1, int(round(img.height * ratio)))
+            img = img.resize((max_width, new_h), Image.Resampling.LANCZOS)
+
+        if target_fmt == "original":
+            pil_fmt = orig_fmt
+        elif target_fmt in ("jpg", "jpeg"):
+            pil_fmt = "JPEG"
+        elif target_fmt == "webp":
+            pil_fmt = "WEBP"
+        else:
+            pil_fmt = "PNG"
+
+        if pil_fmt == "JPEG" and img.mode in ("RGBA", "LA", "P"):
+            bg = Image.new("RGB", img.size, (255, 255, 255))
+            rgba = img.convert("RGBA")
+            bg.paste(rgba, mask=rgba.split()[3])
+            img = bg
+        elif pil_fmt == "JPEG" and img.mode != "RGB":
+            img = img.convert("RGB")
+        elif pil_fmt in ("PNG", "WEBP") and img.mode == "P":
+            img = img.convert("RGBA")
+
+        out = io.BytesIO()
+        save_kwargs: dict[str, Any] = {}
+        if pil_fmt in ("JPEG", "WEBP"):
+            save_kwargs["quality"] = quality
+            save_kwargs["optimize"] = True
+        elif pil_fmt == "PNG":
+            save_kwargs["optimize"] = True
+
+        img.save(out, format=pil_fmt, **save_kwargs)
+        ext = "jpg" if pil_fmt == "JPEG" else pil_fmt.lower()
+        mime = _MIME_TYPES.get(ext, "image/png")
+        return out.getvalue(), ext, mime
+
+
+async def stream_direct_passthrough(
+    payload: StreamDownloadRequest,
+    settings: Settings,
+) -> StreamingResponse:
+    """Pass direct progressive media chunks from upstream straight to the client."""
+    client = httpx.AsyncClient(
+        timeout=httpx.Timeout(connect=10.0, read=60.0, write=10.0, pool=10.0),
+        follow_redirects=False,
+        proxy=settings.clean_upstream_proxy,
+    )
+    try:
+        final_url, resp = await resolve_safe_redirect_async(payload.url, client, method="GET")
+    except UnsafeURLError:
+        await client.aclose()
+        raise
+    except httpx.HTTPError as exc:
+        await client.aclose()
+        raise HTTPException(status_code=502, detail="Could not reach media source.") from exc
+
+    if resp.status_code not in (200, 206):
+        status = resp.status_code
+        await resp.aclose()
+        await client.aclose()
+        if status in (403, 429):
+            classified = classify_media_error(f"HTTP Error {status}", context="download")
+            raise ProbeError.from_classified(classified)
+        raise HTTPException(status_code=502, detail="Media source unavailable.")
+
+    ctype = resp.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+    if ctype.startswith("text/html"):
+        await resp.aclose()
+        await client.aclose()
+        raise HTTPException(status_code=422, detail="URL returned a web page instead of a media stream.")
+
+    ext = PurePosixPath(urlparse(final_url).path).suffix.lower().lstrip(".")
+    if not ext:
+        ext = payload.container.value
+    mime = ctype if ctype.startswith(("video/", "audio/")) else _MIME_TYPES.get(ext, "application/octet-stream")
+    filename = _build_filename(payload.title, final_url, ext)
+
+    headers: dict[str, str] = {
+        "Content-Disposition": _content_disposition(filename),
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+    }
+    clen = resp.headers.get("content-length")
+    if clen and clen.isdigit():
+        headers["Content-Length"] = clen
+
+    async def _stream_chunks() -> AsyncIterator[bytes]:
+        try:
+            async for chunk in resp.aiter_bytes(65536):
+                if chunk:
+                    yield chunk
+        finally:
+            await resp.aclose()
+            await client.aclose()
+
+    return StreamingResponse(_stream_chunks(), media_type=mime, headers=headers)
+
+
+def _resolve_stream_target_sync(
+    payload: StreamDownloadRequest,
+    settings: Settings,
+) -> tuple[str, dict[str, str], str | None]:
+    """Resolve a direct or extractor stream URL without downloading anything to disk."""
+    safe_url = validate_external_url(payload.url)
+    try:
+        final_url, status, headers = fetch_safe_head_sync(
+            safe_url,
+            timeout=5.0,
+            proxy=settings.clean_upstream_proxy,
+        )
+        ctype = headers.get("content-type", "").split(";", 1)[0].strip().lower()
+        if status in (200, 206) and (
+            urlparse(final_url).path.lower().endswith(_DIRECT_EXTENSIONS)
+            or ctype.startswith(("video/", "audio/"))
+            or ctype in ("application/vnd.apple.mpegurl", "application/x-mpegurl")
+        ):
+            return final_url, {}, payload.title
+    except UnsafeURLError:
+        raise
+    except Exception:
+        pass
+
+    is_audio = payload.kind == StreamDownloadKind.AUDIO or payload.container in _AUDIO_CONTAINERS
+    fmt_id = (payload.format_id or "").strip()
+    if is_audio:
+        fmt_sel = fmt_id if fmt_id and fmt_id != "direct" and not fmt_id.startswith("ffprobe-") else "bestaudio/best"
+    elif fmt_id and fmt_id != "direct" and not fmt_id.startswith("ffprobe-"):
+        fmt_sel = f"{fmt_id}/best"
+    elif fmt_id.startswith("ffprobe-h") and fmt_id.removeprefix("ffprobe-h").isdigit():
+        h = fmt_id.removeprefix("ffprobe-h")
+        fmt_sel = f"best[height<={h}]/best"
+    else:
+        fmt_sel = "best"
+
+    ydl_opts: dict[str, Any] = {
+        "quiet": True,
+        "no_warnings": True,
+        "skip_download": True,
+        "noplaylist": True,
+        "format": fmt_sel,
+        "socket_timeout": 20,
+        "retries": 1,
+        "extractor_retries": 0,
+    }
+    if settings.clean_upstream_proxy:
+        ydl_opts["proxy"] = settings.clean_upstream_proxy
+
+    try:
+        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            info = ydl.extract_info(safe_url, download=False)
+    except yt_dlp.utils.DownloadError as exc:
+        raise ProbeError.from_classified(classify_media_error(exc, context="download")) from exc
+
+    if not isinstance(info, dict):
+        raise HTTPException(status_code=422, detail="Could not resolve playable media stream.")
+    if info.get("has_drm") or info.get("drm"):
+        raise ProbeError.from_classified(classify_media_error("drm protected", context="download"))
+
+    resolved_url = info.get("url")
+    if not isinstance(resolved_url, str) or not resolved_url.startswith(("http://", "https://")):
+        # Pick highest matching single format with url
+        for fmt in reversed(info.get("formats") or []):
+            cand = fmt.get("url")
+            if isinstance(cand, str) and cand.startswith(("http://", "https://")):
+                resolved_url = cand
+                break
+
+    if not isinstance(resolved_url, str):
+        raise HTTPException(status_code=422, detail="No direct stream URL available for this item.")
+
+    validate_external_url(resolved_url)
+    http_headers = {
+        str(k): str(v).replace("\r", "").replace("\n", "")
+        for k, v in (info.get("http_headers") or {}).items()
+        if isinstance(k, str) and isinstance(v, str)
+    }
+    title = payload.title or str(info.get("title") or "").strip() or None
+    return resolved_url, http_headers, title
+
+
+def _build_ffmpeg_pipe_cmd(
+    stream_url: str,
+    http_headers: dict[str, str],
+    payload: StreamDownloadRequest,
+) -> tuple[list[str], str, str]:
+    cmd: list[str] = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error"]
+
+    ua = http_headers.get("User-Agent")
+    if ua:
+        cmd.extend(["-user_agent", ua])
+    extra_hdrs = "".join(
+        f"{k}: {v}\r\n"
+        for k, v in http_headers.items()
+        if k.lower() in ("referer", "origin")
+    )
+    if extra_hdrs:
+        cmd.extend(["-headers", extra_hdrs])
+
+    cmd.extend(["-i", stream_url])
+
+    c = payload.container
+    if payload.kind == StreamDownloadKind.AUDIO or c in _AUDIO_CONTAINERS:
+        cmd.append("-vn")
+        if c == ContainerFormat.MP3:
+            cmd.extend(["-c:a", "libmp3lame", "-b:a", payload.audio_bitrate, "-id3v2_version", "3", "-f", "mp3"])
+            ext, mime = "mp3", "audio/mpeg"
+        elif c == ContainerFormat.M4A:
+            cmd.extend(["-c:a", "aac", "-b:a", payload.audio_bitrate, "-movflags", "frag_keyframe+empty_moov", "-f", "mp4"])
+            ext, mime = "m4a", "audio/mp4"
+        elif c == ContainerFormat.FLAC:
+            cmd.extend(["-c:a", "flac", "-f", "flac"])
+            ext, mime = "flac", "audio/flac"
+        elif c == ContainerFormat.OPUS:
+            cmd.extend(["-c:a", "libopus", "-b:a", payload.audio_bitrate, "-f", "opus"])
+            ext, mime = "opus", "audio/opus"
+        else:
+            cmd.extend(["-c:a", "pcm_s16le", "-f", "wav"])
+            ext, mime = "wav", "audio/wav"
+    else:
+        if c == ContainerFormat.WEBM:
+            cmd.extend(["-c", "copy", "-f", "webm"])
+            ext, mime = "webm", "video/webm"
+        elif c == ContainerFormat.MKV:
+            cmd.extend(["-c", "copy", "-f", "matroska"])
+            ext, mime = "mkv", "video/x-matroska"
+        else:
+            cmd.extend(["-c", "copy", "-movflags", "frag_keyframe+empty_moov", "-f", "mp4"])
+            ext, mime = "mp4", "video/mp4"
+
+    for key, val in (
+        ("title", payload.title),
+        ("artist", payload.artist),
+        ("album", payload.album),
+        ("genre", payload.genre),
+        ("date", payload.year),
+    ):
+        if val and val.strip():
+            cmd.extend(["-metadata", f"{key}={val.strip()}"])
+
+    cmd.append("pipe:1")
+    return cmd, ext, mime
+
+
+async def stream_ffmpeg_pipe(
+    payload: StreamDownloadRequest,
+    settings: Settings,
+) -> StreamingResponse:
+    """Pipe FFmpeg output straight from stdout (pipe:1) to the client with zero disk storage."""
+    stream_url, http_headers, resolved_title = await asyncio.to_thread(
+        _resolve_stream_target_sync, payload, settings
+    )
+    cmd, ext, mime = _build_ffmpeg_pipe_cmd(stream_url, http_headers, payload)
+    filename = _build_filename(payload.title or resolved_title, payload.url, ext)
+
+    env = None
+    proxy = settings.clean_upstream_proxy
+    if proxy and proxy.startswith(("http://", "https://")):
+        env = {**os.environ, "http_proxy": proxy, "https_proxy": proxy}
+
+    proc = subprocess.Popen(
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        env=env,
+    )
+    assert proc.stdout is not None
+
+    first_chunk = await asyncio.to_thread(proc.stdout.read, 65536)
+    if not first_chunk:
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                await asyncio.to_thread(proc.wait, 3)
+            except Exception:
+                proc.kill()
+        try:
+            proc.stdout.close()
+        except Exception:
+            pass
+        raise HTTPException(
+            status_code=422,
+            detail="Could not stream this media into the requested format.",
+        )
+
+    async def _pipe_iter() -> AsyncIterator[bytes]:
+        try:
+            yield first_chunk
+            while True:
+                chunk = await asyncio.to_thread(proc.stdout.read, 65536)
+                if not chunk:
+                    break
+                yield chunk
+        finally:
+            try:
+                proc.stdout.close()
+            except Exception:
+                pass
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    await asyncio.to_thread(proc.wait, 3)
+                except Exception:
+                    proc.kill()
+
+    return StreamingResponse(
+        _pipe_iter(),
+        media_type=mime,
+        headers={
+            "Content-Disposition": _content_disposition(filename),
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+async def handle_stream_download(
+    payload: StreamDownloadRequest,
+    settings: Settings,
+) -> StreamingResponse:
+    """Dispatch Mode A zero-disk streaming download based on media kind."""
+    validate_external_url(payload.url)
+    if payload.kind == StreamDownloadKind.IMAGE:
+        return await stream_image_download(payload, settings)
+    if payload.kind == StreamDownloadKind.DIRECT:
+        return await stream_direct_passthrough(payload, settings)
+    return await stream_ffmpeg_pipe(payload, settings)
