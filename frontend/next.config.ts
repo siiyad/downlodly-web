@@ -9,6 +9,7 @@ const nextConfig: NextConfig = {
   turbopack: {
     root: path.resolve(__dirname),
   },
+  ...(process.env.VERCEL || process.env.CI ? {} : { experimental: { cpus: 1 } }),
   async headers() {
     return [
       {

@@ -28,6 +28,7 @@ from app.security import (
     validate_external_url,
 )
 from app.ytdlp_helpers import (
+    SanitizedYtdlpLogger,
     build_base_ydl_opts,
     should_retry_with_fallback_clients,
 )
@@ -99,7 +100,7 @@ async def _fetch_safe_image_bytes(url: str, settings: Settings) -> tuple[str, st
     async with httpx.AsyncClient(
         timeout=15.0,
         follow_redirects=False,
-        proxy=settings.clean_upstream_proxy,
+        proxy=settings.pick_upstream_proxy(),
     ) as client:
         final_url, resp = await resolve_safe_redirect_async(url, client, method="GET")
         try:
@@ -236,7 +237,7 @@ async def stream_direct_passthrough(
     client = httpx.AsyncClient(
         timeout=httpx.Timeout(connect=10.0, read=60.0, write=10.0, pool=10.0),
         follow_redirects=False,
-        proxy=settings.clean_upstream_proxy,
+        proxy=settings.pick_upstream_proxy(),
     )
     try:
         final_url, resp = await resolve_safe_redirect_async(payload.url, client, method="GET")
@@ -292,14 +293,17 @@ async def stream_direct_passthrough(
 def _resolve_stream_target_sync(
     payload: StreamDownloadRequest,
     settings: Settings,
+    *,
+    proxy: str | None = None,
 ) -> tuple[str, dict[str, str], str | None]:
     """Resolve a direct or extractor stream URL without downloading anything to disk."""
     safe_url = validate_external_url(payload.url)
+    selected_proxy = proxy if proxy is not None else settings.pick_upstream_proxy()
     try:
         final_url, status, headers = fetch_safe_head_sync(
             safe_url,
             timeout=5.0,
-            proxy=settings.clean_upstream_proxy,
+            proxy=selected_proxy,
         )
         ctype = headers.get("content-type", "").split(";", 1)[0].strip().lower()
         if status in (200, 206) and (
@@ -329,14 +333,23 @@ def _resolve_stream_target_sync(
         "skip_download": True,
         "noplaylist": True,
         "format": fmt_sel,
-        "socket_timeout": 20,
-        "retries": 1,
+        "socket_timeout": 8,
+        "retries": 0,
         "extractor_retries": 0,
     }
+    active_logger = SanitizedYtdlpLogger(
+        settings.upstream_proxies_list,
+        abort_on_explicit_block=True,
+    )
 
     def _run_resolve(fallback_clients: bool) -> Any:
         opts = {
-            **build_base_ydl_opts(settings, fallback_clients=fallback_clients),
+            **build_base_ydl_opts(
+                settings,
+                fallback_clients=fallback_clients,
+                logger=active_logger,
+                proxy_url=selected_proxy,
+            ),
             **shared_ydl_opts,
         }
         with yt_dlp.YoutubeDL(opts) as ydl:
@@ -346,7 +359,9 @@ def _resolve_stream_target_sync(
         try:
             info = _run_resolve(fallback_clients=False)
         except yt_dlp.utils.DownloadError as first_exc:
-            if not should_retry_with_fallback_clients(first_exc):
+            if active_logger.saw_explicit_block or not should_retry_with_fallback_clients(
+                first_exc, logger=active_logger
+            ):
                 raise
             info = _run_resolve(fallback_clients=True)
     except yt_dlp.utils.DownloadError as exc:
@@ -384,7 +399,7 @@ def _build_ffmpeg_pipe_cmd(
     http_headers: dict[str, str],
     payload: StreamDownloadRequest,
 ) -> tuple[list[str], str, str]:
-    cmd: list[str] = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error"]
+    cmd: list[str] = ["ffmpeg", "-y", "-nostdin", "-hide_banner", "-loglevel", "error"]
 
     ua = http_headers.get("User-Agent")
     if ua:
@@ -447,19 +462,20 @@ async def stream_ffmpeg_pipe(
     settings: Settings,
 ) -> StreamingResponse:
     """Pipe FFmpeg output straight from stdout (pipe:1) to the client with zero disk storage."""
+    selected_proxy = settings.pick_upstream_proxy()
     stream_url, http_headers, resolved_title = await asyncio.to_thread(
-        _resolve_stream_target_sync, payload, settings
+        lambda: _resolve_stream_target_sync(payload, settings, proxy=selected_proxy)
     )
     cmd, ext, mime = _build_ffmpeg_pipe_cmd(stream_url, http_headers, payload)
     filename = _build_filename(payload.title or resolved_title, payload.url, ext)
 
     env = None
-    proxy = settings.clean_upstream_proxy
-    if proxy and proxy.startswith(("http://", "https://")):
-        env = {**os.environ, "http_proxy": proxy, "https_proxy": proxy}
+    if selected_proxy and selected_proxy.startswith(("http://", "https://")):
+        env = {**os.environ, "http_proxy": selected_proxy, "https_proxy": selected_proxy}
 
     proc = subprocess.Popen(
         cmd,
+        stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
         env=env,

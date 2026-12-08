@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import re
-from typing import Any
+import shutil
+from typing import Any, Sequence
+
+import yt_dlp
 
 from app.config import Settings
 
@@ -30,18 +33,40 @@ _CLOUD_BLOCK_LOG_MARKERS = (
 )
 
 
+def _detect_js_runtimes() -> dict[str, dict[str, str]]:
+    """Detect available JS runtimes (deno, node) for yt-dlp challenge solving."""
+    runtimes: dict[str, dict[str, str]] = {}
+    for runtime in ("deno", "node"):
+        exe = shutil.which(runtime)
+        if exe:
+            runtimes[runtime] = {"path": exe}
+    return runtimes
+
+
 class SanitizedYtdlpLogger:
     """Forward sanitized yt-dlp warnings/errors strictly to server stdout logs."""
 
-    def __init__(self, proxy_url: str | None = None) -> None:
-        self._proxy_url = proxy_url
+    def __init__(
+        self,
+        proxy_url: str | Sequence[str] | None = None,
+        *,
+        abort_on_explicit_block: bool = False,
+    ) -> None:
+        if isinstance(proxy_url, str):
+            self._proxy_urls = [proxy_url] if proxy_url else []
+        elif proxy_url:
+            self._proxy_urls = [p for p in proxy_url if p]
+        else:
+            self._proxy_urls = []
+        self._abort_on_explicit_block = abort_on_explicit_block
         self.saw_cloud_block = False
         self.saw_explicit_block = False
 
     def _scrub(self, msg: str) -> str:
         text = str(msg or "").strip()
-        if self._proxy_url:
-            text = text.replace(self._proxy_url, "[redacted-proxy]")
+        for proxy in self._proxy_urls:
+            if proxy:
+                text = text.replace(proxy, "[redacted-proxy]")
         return _CREDENTIAL_URL_RE.sub(r"\1://[redacted]@", text)
 
     def _track_markers(self, text: str) -> None:
@@ -62,6 +87,8 @@ class SanitizedYtdlpLogger:
         if text:
             self._track_markers(text)
             print(f"[yt-dlp WARN] {text}", flush=True)
+            if self._abort_on_explicit_block and self.saw_explicit_block:
+                raise yt_dlp.utils.DownloadError(text)
 
     def error(self, msg: str) -> None:
         text = self._scrub(msg)
@@ -75,8 +102,9 @@ def build_base_ydl_opts(
     *,
     fallback_clients: bool = False,
     logger: SanitizedYtdlpLogger | None = None,
+    proxy_url: str | None = None,
 ) -> dict[str, Any]:
-    """Build hardened IPv4-only yt-dlp options with PO token provider and optional proxy."""
+    """Build hardened IPv4-only yt-dlp options with PO token provider, JS runtime, and optional proxy."""
     extractor_args: dict[str, dict[str, list[str]]] = {
         "youtubepot-bgutilhttp": {"base_url": ["http://127.0.0.1:4416"]},
     }
@@ -85,21 +113,36 @@ def build_base_ydl_opts(
             "player_client": ["mweb", "tv", "web_safari"],
         }
 
+    selected_proxy = proxy_url if proxy_url is not None else settings.pick_upstream_proxy()
+    scrub_targets = list(settings.upstream_proxies_list)
+    if selected_proxy and selected_proxy not in scrub_targets:
+        scrub_targets.append(selected_proxy)
+
     opts: dict[str, Any] = {
         "quiet": True,
         "no_warnings": False,
         "cachedir": False,
         "source_address": "0.0.0.0",
         "extractor_args": extractor_args,
-        "logger": logger or SanitizedYtdlpLogger(settings.clean_upstream_proxy),
+        "logger": logger or SanitizedYtdlpLogger(scrub_targets),
     }
-    if settings.clean_upstream_proxy:
-        opts["proxy"] = settings.clean_upstream_proxy
+
+    js_runtimes = _detect_js_runtimes()
+    if js_runtimes:
+        opts["js_runtimes"] = js_runtimes
+
+    if selected_proxy:
+        opts["proxy"] = selected_proxy
     return opts
 
 
-def should_retry_with_fallback_clients(exc: Exception) -> bool:
+def should_retry_with_fallback_clients(
+    exc: Exception,
+    logger: SanitizedYtdlpLogger | None = None,
+) -> bool:
     """Return True when YouTube failed to extract any player response without explicit 403/429 blocks."""
+    if logger is not None and logger.saw_explicit_block:
+        return False
     lowered = str(exc or "").lower()
     if any(marker in lowered for marker in _EXPLICIT_HTTP_BLOCK_MARKERS):
         return False

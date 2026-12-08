@@ -263,14 +263,14 @@ def _is_direct_media_content_type(content_type: str) -> bool:
 
 
 def _inspect_url_headers(
-    url: str, settings: Settings
+    url: str, settings: Settings, *, proxy: str | None = None
 ) -> tuple[str, int, str, int | None]:
     """SSRF-safe HEAD/GET header check returning (final_url, status, content_type, content_length)."""
     try:
         final_url, status, headers = fetch_safe_head_sync(
             url,
             timeout=5.0,
-            proxy=settings.clean_upstream_proxy,
+            proxy=proxy if proxy is not None else settings.pick_upstream_proxy(),
         )
         lower_headers = {k.lower(): v for k, v in headers.items()}
         ctype = _clean_content_type(lower_headers.get("content-type", ""))
@@ -288,6 +288,8 @@ def _probe_image_in_memory(
     final_url: str,
     content_type: str,
     settings: Settings,
+    *,
+    proxy: str | None = None,
 ) -> ProbeResponse | None:
     """Inspect a direct image URL in memory via Pillow without touching disk."""
     try:
@@ -295,7 +297,7 @@ def _probe_image_in_memory(
             final_url,
             max_bytes=25 * 1024 * 1024,
             timeout=12.0,
-            proxy=settings.clean_upstream_proxy,
+            proxy=proxy if proxy is not None else settings.pick_upstream_proxy(),
         )
     except UnsafeURLError:
         raise
@@ -380,14 +382,16 @@ def _probe_image_in_memory(
     )
 
 
-def _check_hls_manifest_drm(url: str, settings: Settings) -> None:
+def _check_hls_manifest_drm(
+    url: str, settings: Settings, *, proxy: str | None = None
+) -> None:
     """Inspect HLS playlist headers for DRM signaling before invoking ffprobe."""
     try:
         _final, status, _headers, raw_bytes = fetch_safe_bytes_sync(
             url,
             max_bytes=512 * 1024,
             timeout=6.0,
-            proxy=settings.clean_upstream_proxy,
+            proxy=proxy if proxy is not None else settings.pick_upstream_proxy(),
         )
         if status != 200 or not raw_bytes:
             return
@@ -447,12 +451,15 @@ def _probe_direct_via_ffprobe(
     content_type: str,
     content_length: int | None,
     settings: Settings,
+    *,
+    proxy: str | None = None,
 ) -> ProbeResponse | None:
     """Fast-path probe for direct media files and open HLS playlists via ffprobe."""
+    selected_proxy = proxy if proxy is not None else settings.pick_upstream_proxy()
     ctype_lower = _clean_content_type(content_type)
     is_hls_hint = urlparse(url).path.lower().endswith(".m3u8") or ctype_lower in _HLS_CONTENT_TYPES
     if is_hls_hint:
-        _check_hls_manifest_drm(url, settings)
+        _check_hls_manifest_drm(url, settings, proxy=selected_proxy)
 
     cmd = [
         "ffprobe",
@@ -468,9 +475,8 @@ def _probe_direct_via_ffprobe(
         url,
     ]
     env = None
-    proxy = settings.clean_upstream_proxy
-    if proxy and proxy.startswith(("http://", "https://")):
-        env = {**os.environ, "http_proxy": proxy, "https_proxy": proxy}
+    if selected_proxy and selected_proxy.startswith(("http://", "https://")):
+        env = {**os.environ, "http_proxy": selected_proxy, "https_proxy": selected_proxy}
 
     try:
         proc = subprocess.run(
@@ -677,24 +683,35 @@ def _sync_probe(
     cookies_txt: str | None = None,
     ydl_logger: SanitizedYtdlpLogger | None = None,
 ) -> ProbeResponse:
+    selected_proxy = settings.pick_upstream_proxy()
+
     # 1. Inspect URL headers safely (resolves redirects with SSRF validation on every hop)
     if not cookies_txt:
-        final_url, status, content_type, content_length = _inspect_url_headers(url, settings)
+        final_url, status, content_type, content_length = _inspect_url_headers(
+            url, settings, proxy=selected_proxy
+        )
 
         # 1a. Image fast-path (Pillow in-memory)
         if status in (0, 200) and (content_type in _IMAGE_MIME_MAP or content_type.startswith("image/") or _has_image_extension(final_url)):
-            image_res = _probe_image_in_memory(url, final_url, content_type, settings)
+            image_res = _probe_image_in_memory(
+                url, final_url, content_type, settings, proxy=selected_proxy
+            )
             if image_res is not None:
                 return image_res
 
         # 1b. Direct media & HLS fast-path via ffprobe
         if status in (0, 200, 206) and (_has_direct_media_extension(final_url) or _is_direct_media_content_type(content_type)):
-            direct_res = _probe_direct_via_ffprobe(final_url, content_type, content_length, settings)
+            direct_res = _probe_direct_via_ffprobe(
+                final_url, content_type, content_length, settings, proxy=selected_proxy
+            )
             if direct_res is not None:
                 return direct_res
 
     # 2. Fallback to yt-dlp for supported public webpage video / social / Reel links
-    active_logger = ydl_logger or SanitizedYtdlpLogger(settings.clean_upstream_proxy)
+    active_logger = ydl_logger or SanitizedYtdlpLogger(
+        settings.upstream_proxies_list,
+        abort_on_explicit_block=True,
+    )
     shared_ydl_opts: dict[str, Any] = {
         "skip_download": True,
         "extract_flat": "in_playlist" if include_playlist else False,
@@ -712,6 +729,7 @@ def _sync_probe(
                 settings,
                 fallback_clients=fallback_clients,
                 logger=active_logger,
+                proxy_url=selected_proxy,
             ),
             **shared_ydl_opts,
         }
@@ -725,7 +743,9 @@ def _sync_probe(
         try:
             info = _run_extract(fallback_clients=False)
         except yt_dlp.utils.DownloadError as first_exc:
-            if active_logger.saw_explicit_block or not should_retry_with_fallback_clients(first_exc):
+            if active_logger.saw_explicit_block or not should_retry_with_fallback_clients(
+                first_exc, logger=active_logger
+            ):
                 raise
             print(
                 "[yt-dlp INFO] Retrying probe with fallback YouTube player clients (mweb,tv,web_safari).",
@@ -838,7 +858,10 @@ async def probe_media_url(
 ) -> ProbeResponse:
     """Validate URL for SSRF safety and probe media metadata asynchronously."""
     safe_url = validate_external_url(url)
-    ydl_logger = SanitizedYtdlpLogger(settings.clean_upstream_proxy)
+    ydl_logger = SanitizedYtdlpLogger(
+        settings.upstream_proxies_list,
+        abort_on_explicit_block=True,
+    )
     try:
         return await asyncio.wait_for(
             asyncio.to_thread(

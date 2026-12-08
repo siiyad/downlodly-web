@@ -7,6 +7,7 @@ popd >nul
 
 set "SCRIPTS_DIR=%ROOT_DIR%\scripts"
 set "BACKEND_PID_FILE=%SCRIPTS_DIR%\.downlodly-backend.pid"
+set "TUNNEL_BACKEND_PID_FILE=%SCRIPTS_DIR%\.downlodly-tunnel-backend.pid"
 set "FRONTEND_PID_FILE=%SCRIPTS_DIR%\.downlodly-frontend.pid"
 
 if exist "%FRONTEND_PID_FILE%" (
@@ -19,6 +20,12 @@ if exist "%BACKEND_PID_FILE%" (
     set /p BE_PID=<"%BACKEND_PID_FILE%"
     if defined BE_PID taskkill /PID %BE_PID% /T /F >nul 2>&1
     del /q "%BACKEND_PID_FILE%" >nul 2>&1
+)
+
+if exist "%TUNNEL_BACKEND_PID_FILE%" (
+    set /p TBE_PID=<"%TUNNEL_BACKEND_PID_FILE%"
+    if defined TBE_PID taskkill /PID %TBE_PID% /T /F >nul 2>&1
+    del /q "%TUNNEL_BACKEND_PID_FILE%" >nul 2>&1
 )
 
 rem Clean up any lingering Downlodly listener scoped to this workspace or port 3000/8000 Downlodly workers

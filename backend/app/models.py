@@ -172,6 +172,7 @@ class JobItemProgress(BaseModel):
 class JobRecord(BaseModel):
     job_id: str
     status: JobStage = JobStage.QUEUED
+    stage_label: str | None = None
     mode: JobMode
     container: ContainerFormat
     title: str

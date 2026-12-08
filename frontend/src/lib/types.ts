@@ -169,6 +169,7 @@ export interface JobItemProgress {
 export interface JobRecord {
   job_id: string;
   status: JobStage;
+  stage_label?: string | null;
   mode: JobMode;
   container: string;
   title: string;

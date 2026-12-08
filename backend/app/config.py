@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import os
+import threading
 from functools import lru_cache
 from pathlib import Path
+from pydantic import PrivateAttr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -38,9 +40,15 @@ class Settings(BaseSettings):
     job_ttl_seconds: int = 180
     max_playlist_items: int = 50
     max_filesize_mb: int = 1800
-    probe_timeout_seconds: int = 45
+    probe_timeout_seconds: int = 20
     job_timeout_seconds: int = 1800
+    ffmpeg_timeout_seconds: int = 300
     upstream_proxy: str | None = None
+    upstream_proxies: str | None = None
+    shared_secret: str | None = None
+
+    _proxy_lock: threading.Lock = PrivateAttr(default_factory=threading.Lock)
+    _proxy_index: int = PrivateAttr(default=0)
 
     @property
     def jobs_dir(self) -> Path:
@@ -53,6 +61,37 @@ class Settings(BaseSettings):
     @property
     def clean_upstream_proxy(self) -> str | None:
         val = (self.upstream_proxy or "").strip()
+        return val or None
+
+    @property
+    def upstream_proxies_list(self) -> list[str]:
+        """Return deduplicated list of server-only upstream proxy URLs."""
+        seen: set[str] = set()
+        result: list[str] = []
+        raw_items = [p.strip() for p in (self.upstream_proxies or "").split(",") if p.strip()]
+        if self.clean_upstream_proxy:
+            raw_items.append(self.clean_upstream_proxy)
+        for item in raw_items:
+            if item not in seen:
+                seen.add(item)
+                result.append(item)
+        return result
+
+    def pick_upstream_proxy(self) -> str | None:
+        """Select the next configured upstream proxy using thread-safe round-robin."""
+        proxies = self.upstream_proxies_list
+        if not proxies:
+            return None
+        if len(proxies) == 1:
+            return proxies[0]
+        with self._proxy_lock:
+            idx = self._proxy_index % len(proxies)
+            self._proxy_index = (self._proxy_index + 1) % len(proxies)
+        return proxies[idx]
+
+    @property
+    def clean_shared_secret(self) -> str | None:
+        val = (self.shared_secret or "").strip()
         return val or None
 
 

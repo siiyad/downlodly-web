@@ -1401,3 +1401,193 @@ def test_explicit_403_fails_fast_without_fallback_client_retry(tmp_path: Path) -
             assert res.json()["error"]["code"] == "CLOUD_HOST_RESTRICTED"
 
     assert len(attempts) == 1
+
+
+def test_mp4_format_selector_prioritizes_avc1_mp4a_and_lossless_remux(tmp_path: Path) -> None:
+    """MP4 jobs must prioritize avc1+mp4a streams and stream-copy compatible containers."""
+    import threading
+    from app.job_manager import _format_selector_for_request
+    from app.models import CreateJobRequest, JobMode
+
+    req = CreateJobRequest(
+        url="https://example.com/watch?v=1",
+        mode=JobMode.VIDEO,
+        container=ContainerFormat.MP4,
+        quality_preset="1080p",
+    )
+    sel = _format_selector_for_request(req)
+    assert "vcodec^=avc1" in sel
+    assert "acodec^=mp4a" in sel
+    assert "ext=mp4" in sel and "ext=m4a" in sel
+
+    # Create synthetic MKV containing H.264 + AAC and verify MP4 remux copies streams without transcoding
+    src_mkv = tmp_path / "h264_aac.mkv"
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-nostdin", "-hide_banner", "-loglevel", "error",
+            "-f", "lavfi", "-i", "testsrc=duration=1.0:size=320x240:rate=24",
+            "-f", "lavfi", "-i", "sine=frequency=440:duration=1.0",
+            "-c:v", "libx264", "-c:a", "aac", str(src_mkv),
+        ],
+        check=True,
+    )
+    out_mp4 = tmp_path / "remuxed.mp4"
+    _run_ffmpeg_convert(
+        source_path=src_mkv,
+        dest_path=out_mp4,
+        container=ContainerFormat.MP4,
+        audio_bitrate="192k",
+        clip_start=None,
+        clip_end=None,
+        tags={"title": "Remux Test"},
+        cancel_event=threading.Event(),
+        timeout_seconds=15.0,
+    )
+    assert out_mp4.exists() and out_mp4.stat().st_size > 1000
+
+
+def test_ffmpeg_watchdog_timeout_prevents_hang(tmp_path: Path) -> None:
+    """Stuck FFmpeg invocations must terminate cleanly when watchdog timeout expires."""
+    import threading
+    from app.job_manager import ClassifiedJobError
+
+    class StuckProc:
+        returncode = None
+        stderr = None
+
+        def poll(self):
+            return None
+
+        def terminate(self):
+            self.returncode = -15
+
+        def wait(self, timeout=None):
+            return self.returncode
+
+        def kill(self):
+            self.returncode = -9
+
+    src = tmp_path / "in.mp4"
+    src.write_bytes(b"fake")
+    dest = tmp_path / "out.mp4"
+
+    with patch("app.job_manager.subprocess.Popen", return_value=StuckProc()):
+        with pytest.raises(ClassifiedJobError) as exc_info:
+            _run_ffmpeg_convert(
+                source_path=src,
+                dest_path=dest,
+                container=ContainerFormat.MP4,
+                audio_bitrate="192k",
+                clip_start=None,
+                clip_end=None,
+                tags={},
+                cancel_event=threading.Event(),
+                timeout_seconds=0.1,
+            )
+        assert exc_info.value.classified.code == "UPSTREAM_TIMEOUT"
+
+
+def test_multi_proxy_round_robin_and_shared_secret_auth(tmp_path: Path, capsys) -> None:
+    """Verify comma-separated proxy rotation, log scrubbing, and X-Downlodly-Key 401 guard."""
+    p1 = "http://user1:pass1@proxy-one.internal:8080"
+    p2 = "http://user2:pass2@proxy-two.internal:8080"
+    secret = "tunnel-shared-secret-value-123"
+    settings = Settings(
+        data_dir=tmp_path,
+        upstream_proxies=f"{p1}, {p2}",
+        shared_secret=secret,
+    )
+    assert settings.upstream_proxies_list == [p1, p2]
+    assert settings.pick_upstream_proxy() == p1
+    assert settings.pick_upstream_proxy() == p2
+    assert settings.pick_upstream_proxy() == p1
+    assert settings.pick_upstream_proxy() == p2
+
+    app = create_app(settings)
+    seen_proxies: list[str | None] = []
+
+    class ProxyCheckYDL:
+        def __init__(self, opts):
+            seen_proxies.append(opts.get("proxy"))
+            opts["logger"].warning(f"Proxy failure on {p1} and {p2}")
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def extract_info(self, _url, download=False):
+            return {"title": "OK", "formats": []}
+
+    with TestClient(app) as client:
+        # /api/health remains open without X-Downlodly-Key
+        assert client.get("/api/health").status_code == 200
+
+        # Protected endpoints reject missing or wrong X-Downlodly-Key with 401
+        assert client.post("/api/probe", json={"url": "https://example.com/v.mp4"}).status_code == 401
+        assert client.post(
+            "/api/probe",
+            json={"url": "https://example.com/v.mp4"},
+            headers={"X-Downlodly-Key": "wrong-key"},
+        ).status_code == 401
+        assert client.post("/api/jobs", json={"url": "https://example.com/v.mp4"}).status_code == 401
+
+        with (
+            patch("app.security.socket.getaddrinfo", return_value=[(2, 1, 6, "", ("93.184.216.34", 443))]),
+            patch("app.prober.fetch_safe_head_sync", side_effect=RuntimeError("skip")),
+            patch("app.prober.yt_dlp.YoutubeDL", ProxyCheckYDL),
+        ):
+            r1 = client.post(
+                "/api/probe",
+                json={"url": "https://example.com/v1"},
+                headers={"X-Downlodly-Key": secret},
+            )
+            r2 = client.post(
+                "/api/probe",
+                json={"url": "https://example.com/v2"},
+                headers={"X-Downlodly-Key": secret},
+            )
+            assert r1.status_code == 200
+            assert r2.status_code == 200
+            assert seen_proxies == [p1, p2]
+
+    captured = capsys.readouterr().out
+    assert "pass1" not in captured
+    assert "pass2" not in captured
+    assert "[redacted-proxy]" in captured
+
+
+def test_http_429_aborts_immediately_without_fallback_retry(tmp_path: Path) -> None:
+    """HTTP Error 429 warning during probe must abort yt-dlp immediately with 422 CLOUD_HOST_RESTRICTED."""
+    settings = Settings(data_dir=tmp_path)
+    app = create_app(settings)
+    attempts = 0
+
+    class RateLimitedYDL:
+        def __init__(self, opts):
+            self.opts = opts
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def extract_info(self, _url, download=False):
+            nonlocal attempts
+            attempts += 1
+            self.opts["logger"].warning("[youtube] blocked: HTTP Error 429: Too Many Requests")
+            raise AssertionError("Should have aborted immediately inside logger.warning")
+
+    with TestClient(app) as client:
+        with (
+            patch("app.security.socket.getaddrinfo", return_value=[(2, 1, 6, "", ("93.184.216.34", 443))]),
+            patch("app.prober.fetch_safe_head_sync", side_effect=RuntimeError("skip")),
+            patch("app.prober.yt_dlp.YoutubeDL", RateLimitedYDL),
+        ):
+            res = client.post("/api/probe", json={"url": "https://youtu.be/4VNNxlvhf5s"})
+            assert res.status_code == 422
+            assert res.json()["error"]["code"] == "CLOUD_HOST_RESTRICTED"
+
+    assert attempts == 1

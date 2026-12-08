@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import asynccontextmanager
+import hmac
 import logging
 
 import httpx
@@ -127,9 +128,28 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         allow_origin_regex=cfg.cors_origin_regex,
         allow_credentials=False,
         allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
-        allow_headers=["Content-Type", "Accept", "X-Job-Token", "Authorization"],
+        allow_headers=["Content-Type", "Accept", "X-Job-Token", "X-Downlodly-Key", "Authorization"],
         expose_headers=["Content-Disposition", "Content-Length"],
     )
+
+    expected_shared_secret = cfg.clean_shared_secret
+    if expected_shared_secret:
+
+        @app.middleware("http")
+        async def _require_shared_secret(request: Request, call_next):
+            if request.method == "OPTIONS":
+                return await call_next(request)
+            if request.method == "GET" and request.url.path == "/api/health":
+                return await call_next(request)
+            provided_key = (request.headers.get("x-downlodly-key") or "").strip()
+            if not provided_key or not hmac.compare_digest(provided_key, expected_shared_secret):
+                return _error_response(
+                    401,
+                    "UNAUTHORIZED",
+                    "Missing or invalid backend authorization key.",
+                    title="Authentication required",
+                )
+            return await call_next(request)
 
     @app.exception_handler(UnsafeURLError)
     async def _unsafe_url_handler(_request: Request, exc: UnsafeURLError) -> JSONResponse:
@@ -408,7 +428,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         async with httpx.AsyncClient(
             timeout=10.0,
             follow_redirects=False,
-            proxy=cfg.clean_upstream_proxy,
+            proxy=cfg.pick_upstream_proxy(),
         ) as client:
             try:
                 _final_url, resp = await resolve_safe_redirect_async(url, client, method="GET")

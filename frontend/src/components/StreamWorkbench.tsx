@@ -117,12 +117,13 @@ function mapStageLabel(stage: JobStage): string {
   switch (stage) {
     case "queued":
     case "probing":
-      return "Preparing";
+      return "Preparing stream";
     case "downloading":
+      return "Downloading video";
     case "converting":
     case "tagging":
     case "packaging":
-      return "Processing";
+      return "Merging streams";
     case "completed":
       return "Ready";
     case "failed":
@@ -265,23 +266,36 @@ export function StreamWorkbench({
     if (!probe) return [];
     const candidates = probe.formats.filter((f) => f.kind !== "audio_only");
     const byHeight = new Map<number, MediaFormatOption>();
+    const scoreFormat = (fmt: MediaFormatOption): number => {
+      const vc = (fmt.vcodec || "").toLowerCase();
+      let codecBonus = 0;
+      if (container === "mp4") {
+        if (vc.startsWith("avc") || vc.includes("h264")) codecBonus = 500000;
+        else if (fmt.ext === "mp4") codecBonus = 200000;
+      } else if (container === "webm") {
+        if (vc.includes("vp9") || vc.startsWith("vp09") || fmt.ext === "webm") {
+          codecBonus = 500000;
+        }
+      }
+      return (
+        codecBonus +
+        (fmt.kind === "video_audio" ? 100000 : 0) +
+        (fmt.tbr_kbps || 0)
+      );
+    };
     for (const fmt of candidates) {
       if (!fmt.height) continue;
       const prev = byHeight.get(fmt.height);
       if (!prev) {
         byHeight.set(fmt.height, fmt);
-      } else {
-        const prevScore =
-          (prev.kind === "video_audio" ? 100000 : 0) + (prev.tbr_kbps || 0);
-        const curScore =
-          (fmt.kind === "video_audio" ? 100000 : 0) + (fmt.tbr_kbps || 0);
-        if (curScore > prevScore) byHeight.set(fmt.height, fmt);
+      } else if (scoreFormat(fmt) > scoreFormat(prev)) {
+        byHeight.set(fmt.height, fmt);
       }
     }
     return Array.from(byHeight.values())
       .sort((a, b) => (b.height || 0) - (a.height || 0))
       .slice(0, 5);
-  }, [probe]);
+  }, [probe, container]);
 
   const allowedImageFormats = useMemo<ImageFormatOption[]>(() => {
     if (mediaTab === "cover") return ["png", "jpg", "webp"];
@@ -556,7 +570,7 @@ export function StreamWorkbench({
         ? "Downloading"
         : completed && jobDeliveryStatus === "saved"
           ? "Saved"
-          : mapStageLabel(activeJob.status);
+          : activeJob.stage_label || mapStageLabel(activeJob.status);
     const scale = Math.max(0, Math.min(1, activeJob.percent / 100));
     const speedLabel = formatSpeed(activeJob.speed_bps);
 

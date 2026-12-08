@@ -3,6 +3,11 @@ import { NextRequest, NextResponse } from "next/server";
 const JOB_ID_RE = /^[a-f0-9]{12,32}$/;
 const RETRYABLE_STATUSES = new Set([502, 503, 504]);
 
+export function getSharedSecretHeader(): string | null {
+  const val = process.env.DOWNLODLY_SHARED_SECRET?.trim();
+  return val || null;
+}
+
 export function getBackendBaseUrl(): string {
   const raw = process.env.DOWNLODLY_API_URL?.trim();
   if (raw) {
@@ -65,8 +70,14 @@ export async function fetchBackendWithColdStartRetry(
       else externalSignal.addEventListener("abort", onExternalAbort, { once: true });
     }
     try {
+      const mergedHeaders = new Headers(fetchInit.headers);
+      const sharedSecret = getSharedSecretHeader();
+      if (sharedSecret && !mergedHeaders.has("X-Downlodly-Key")) {
+        mergedHeaders.set("X-Downlodly-Key", sharedSecret);
+      }
       return await fetch(url, {
         ...fetchInit,
+        headers: mergedHeaders,
         signal: controller.signal,
       });
     } finally {
@@ -79,7 +90,10 @@ export async function fetchBackendWithColdStartRetry(
 
   try {
     const first = await attempt(timeoutMs);
-    if (!RETRYABLE_STATUSES.has(first.status) || externalSignal?.aborted) {
+    const isJsonTimeout =
+      first.status === 504 &&
+      (first.headers.get("content-type") || "").toLowerCase().includes("application/json");
+    if (!RETRYABLE_STATUSES.has(first.status) || isJsonTimeout || externalSignal?.aborted) {
       return first;
     }
     await first.body?.cancel().catch(() => undefined);
@@ -118,13 +132,20 @@ export function cleanErrorJson(
 
 export async function forwardBackendError(res: Response): Promise<NextResponse> {
   let code = `HTTP_${res.status}`;
-  let title = res.status === 403 ? "Access denied" : "Request could not be completed";
+  let title =
+    res.status === 401
+      ? "Authentication required"
+      : res.status === 403
+        ? "Access denied"
+        : "Request could not be completed";
   let message =
-    res.status === 403
-      ? "Unauthorized access."
-      : res.status === 404
-        ? "Requested media job was not found."
-        : "Could not process this request right now.";
+    res.status === 401
+      ? "Backend authorization key is missing or invalid."
+      : res.status === 403
+        ? "Unauthorized access."
+        : res.status === 404
+          ? "Requested media job was not found."
+          : "Could not process this request right now.";
   let hint: string | null = null;
 
   try {

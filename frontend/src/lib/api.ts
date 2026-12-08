@@ -278,8 +278,11 @@ export function subscribeJobEvents(
   let closed = false;
   let es: EventSource | null = null;
   let pollTimer: number | null = null;
+  let idleWatchdogTimer: number | null = null;
   let reconnectTimer: number | null = null;
   let sseReconnectAttempts = 0;
+  let lastEventAt = Date.now();
+  let lastStage: JobRecord["status"] = "queued";
 
   const stopPolling = () => {
     if (pollTimer !== null) {
@@ -298,6 +301,10 @@ export function subscribeJobEvents(
       window.clearTimeout(reconnectTimer);
       reconnectTimer = null;
     }
+    if (idleWatchdogTimer !== null) {
+      window.clearInterval(idleWatchdogTimer);
+      idleWatchdogTimer = null;
+    }
     stopPolling();
   };
 
@@ -309,6 +316,8 @@ export function subscribeJobEvents(
       try {
         const latest = await getJob(jobId);
         consecutiveFailures = 0;
+        lastEventAt = Date.now();
+        lastStage = latest.status;
         onUpdate(latest);
         if (isTerminalStage(latest.status)) {
           stopAll();
@@ -324,8 +333,15 @@ export function subscribeJobEvents(
     void pollOnce();
     pollTimer = window.setInterval(() => {
       void pollOnce();
-    }, 1500);
+    }, 2000);
   };
+
+  idleWatchdogTimer = window.setInterval(() => {
+    if (closed || isTerminalStage(lastStage)) return;
+    if (Date.now() - lastEventAt > 4000) {
+      startPollingFallback();
+    }
+  }, 1000);
 
   const connectSse = () => {
     if (closed) return;
@@ -341,9 +357,11 @@ export function subscribeJobEvents(
     const handler = (event: MessageEvent<string>) => {
       if (closed) return;
       sseReconnectAttempts = 0;
+      lastEventAt = Date.now();
       stopPolling();
       try {
         const parsed = JSON.parse(event.data) as JobRecord;
+        lastStage = parsed.status;
         onUpdate(parsed);
         if (isTerminalStage(parsed.status)) {
           stopAll();

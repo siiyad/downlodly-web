@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections import deque
 import hashlib
 import hmac
 import json
@@ -44,6 +45,7 @@ from app.security import (
 )
 from app.tagger import embed_media_metadata, format_ffmpeg_time, parse_timestamp_seconds
 from app.ytdlp_helpers import (
+    SanitizedYtdlpLogger,
     build_base_ydl_opts,
     should_retry_with_fallback_clients,
 )
@@ -108,13 +110,29 @@ def _format_selector_for_request(req: CreateJobRequest) -> str:
             return f"{fmt_id}/bestaudio/best"
         return "bestaudio/best"
 
+    prefer_mp4 = req.container == ContainerFormat.MP4
+
     if fmt_id.startswith("ffprobe-h"):
         height_part = fmt_id.removeprefix("ffprobe-h")
         if height_part.isdigit():
             h = int(height_part)
+            if prefer_mp4:
+                return (
+                    f"bestvideo[height<={h}][vcodec^=avc1]+bestaudio[acodec^=mp4a]/"
+                    f"bestvideo[height<={h}][ext=mp4]+bestaudio[ext=m4a]/"
+                    f"best[height<={h}][ext=mp4]/"
+                    f"bestvideo[height<={h}]+bestaudio/best[height<={h}]/bestvideo+bestaudio/best"
+                )
             return f"bestvideo[height<={h}]+bestaudio/best[height<={h}]/bestvideo+bestaudio/best"
 
     if fmt_id and fmt_id != "direct" and not fmt_id.startswith("ffprobe-"):
+        if prefer_mp4:
+            return (
+                f"{fmt_id}+bestaudio[acodec^=mp4a]/{fmt_id}+bestaudio[ext=m4a]/"
+                f"{fmt_id}+bestaudio/{fmt_id}/"
+                "bestvideo[vcodec^=avc1]+bestaudio[acodec^=mp4a]/"
+                "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best"
+            )
         return f"{fmt_id}+bestaudio/{fmt_id}/bestvideo+bestaudio/best"
 
     height_map = {
@@ -126,9 +144,22 @@ def _format_selector_for_request(req: CreateJobRequest) -> str:
     }
     max_h = height_map.get(req.quality_preset.lower())
     if max_h:
+        if prefer_mp4:
+            return (
+                f"bestvideo[height<={max_h}][vcodec^=avc1]+bestaudio[acodec^=mp4a]/"
+                f"bestvideo[height<={max_h}][ext=mp4]+bestaudio[ext=m4a]/"
+                f"best[height<={max_h}][ext=mp4]/"
+                f"bestvideo[height<={max_h}]+bestaudio/best[height<={max_h}]/bestvideo+bestaudio/best"
+            )
         return (
             f"bestvideo[height<={max_h}]+bestaudio/"
             f"best[height<={max_h}]/bestvideo+bestaudio/best"
+        )
+    if prefer_mp4:
+        return (
+            "bestvideo[vcodec^=avc1]+bestaudio[acodec^=mp4a]/"
+            "bestvideo[ext=mp4]+bestaudio[ext=m4a]/"
+            "best[ext=mp4]/bestvideo+bestaudio/best"
         )
     return "bestvideo+bestaudio/best"
 
@@ -176,6 +207,40 @@ def _resolve_binary(name: str) -> str:
     return name
 
 
+def _probe_stream_codecs(source_path: Path) -> tuple[str | None, str | None]:
+    """Inspect primary video and audio codec names via ffprobe."""
+    try:
+        out = subprocess.check_output(
+            [
+                _resolve_binary("ffprobe"),
+                "-v",
+                "error",
+                "-show_entries",
+                "stream=codec_type,codec_name",
+                "-of",
+                "json",
+                str(source_path),
+            ],
+            stdin=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=5,
+        )
+        data = json.loads(out)
+        streams = data.get("streams") or []
+        vcodec = next(
+            (str(s.get("codec_name") or "").lower() for s in streams if s.get("codec_type") == "video" and s.get("codec_name")),
+            None,
+        )
+        acodec = next(
+            (str(s.get("codec_name") or "").lower() for s in streams if s.get("codec_type") == "audio" and s.get("codec_name")),
+            None,
+        )
+        return vcodec, acodec
+    except Exception:
+        return None, None
+
+
 def _run_ffmpeg_convert(
     source_path: Path,
     dest_path: Path,
@@ -185,10 +250,11 @@ def _run_ffmpeg_convert(
     clip_end: float | None,
     tags: dict[str, str],
     cancel_event: threading.Event,
+    timeout_seconds: float = 300.0,
 ) -> None:
     """Convert, remux, or trim *source_path* into *dest_path* via FFmpeg (shell=False)."""
     dest_path.parent.mkdir(parents=True, exist_ok=True)
-    cmd: list[str] = [_resolve_binary("ffmpeg"), "-y", "-hide_banner", "-loglevel", "error"]
+    cmd: list[str] = [_resolve_binary("ffmpeg"), "-y", "-nostdin", "-hide_banner", "-loglevel", "error"]
 
     if clip_start is not None:
         cmd.extend(["-ss", format_ffmpeg_time(clip_start)])
@@ -217,24 +283,34 @@ def _run_ffmpeg_convert(
         if container == ContainerFormat.MP4:
             if same_container and not needs_reencode:
                 cmd.extend(["-c", "copy", "-movflags", "+faststart"])
-            elif ext_src in ("mkv", "mov", "ts") and not needs_reencode:
-                cmd.extend(["-c:v", "copy", "-c:a", "aac", "-b:a", audio_bitrate, "-movflags", "+faststart"])
+            elif not needs_reencode:
+                vcodec, acodec = _probe_stream_codecs(source_path)
+                mp4_safe_video = vcodec in ("h264", "hevc", "mpeg4", "av1", "vp9")
+                mp4_safe_audio = acodec in (None, "aac", "mp3", "alac", "ac3", "eac3")
+                if mp4_safe_video and mp4_safe_audio:
+                    cmd.extend(["-c", "copy", "-movflags", "+faststart"])
+                elif mp4_safe_video or ext_src in ("mkv", "mov", "ts"):
+                    cmd.extend(["-c:v", "copy", "-c:a", "aac", "-b:a", audio_bitrate, "-movflags", "+faststart"])
+                else:
+                    cmd.extend([
+                        "-c:v", "libx264", "-preset", "veryfast", "-threads", "0", "-crf", "22",
+                        "-c:a", "aac", "-b:a", audio_bitrate, "-movflags", "+faststart",
+                    ])
             else:
                 cmd.extend([
-                    "-threads", "1",
-                    "-c:v", "libx264", "-preset", "superfast", "-crf", "22",
+                    "-c:v", "libx264", "-preset", "veryfast", "-threads", "0", "-crf", "22",
                     "-c:a", "aac", "-b:a", audio_bitrate, "-movflags", "+faststart",
                 ])
         elif container == ContainerFormat.MKV:
             if not needs_reencode:
                 cmd.extend(["-c", "copy"])
             else:
-                cmd.extend(["-threads", "1", "-c:v", "libx264", "-preset", "superfast", "-crf", "22", "-c:a", "aac", "-b:a", audio_bitrate])
+                cmd.extend(["-c:v", "libx264", "-preset", "veryfast", "-threads", "0", "-crf", "22", "-c:a", "aac", "-b:a", audio_bitrate])
         elif container == ContainerFormat.WEBM:
             if same_container and not needs_reencode:
                 cmd.extend(["-c", "copy"])
             else:
-                cmd.extend(["-threads", "1", "-c:v", "libvpx-vp9", "-crf", "30", "-b:v", "0", "-c:a", "libopus", "-b:a", audio_bitrate])
+                cmd.extend(["-threads", "0", "-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "4", "-crf", "30", "-b:v", "0", "-c:a", "libopus", "-b:a", audio_bitrate])
 
     for key in ("title", "artist", "album", "genre"):
         val = tags.get(key)
@@ -247,10 +323,34 @@ def _run_ffmpeg_convert(
 
     proc = subprocess.Popen(
         cmd,
-        stdout=subprocess.PIPE,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
         stderr=subprocess.PIPE,
         text=True,
+        errors="replace",
     )
+    stderr_lines: deque[str] = deque(maxlen=40)
+
+    def _drain_stderr() -> None:
+        if proc.stderr is None:
+            return
+        try:
+            for line in proc.stderr:
+                stripped = line.rstrip()
+                if stripped:
+                    stderr_lines.append(stripped)
+        except Exception:
+            pass
+        finally:
+            try:
+                proc.stderr.close()
+            except Exception:
+                pass
+
+    stderr_thread = threading.Thread(target=_drain_stderr, daemon=True)
+    stderr_thread.start()
+
+    started_at = time.monotonic()
     while proc.poll() is None:
         if cancel_event.is_set():
             proc.terminate()
@@ -258,11 +358,31 @@ def _run_ffmpeg_convert(
                 proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 proc.kill()
+            stderr_thread.join(timeout=1.0)
             raise JobCancelledError("Job cancelled during FFmpeg conversion.")
-        threading.Event().wait(0.2)
+        if time.monotonic() - started_at > timeout_seconds:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+            stderr_thread.join(timeout=1.0)
+            print(f"[ffmpeg TIMEOUT] exceeded {timeout_seconds:.0f}s", flush=True)
+            raise ClassifiedJobError(
+                ClassifiedMediaError(
+                    code="UPSTREAM_TIMEOUT",
+                    title="Processing timed out",
+                    message="Media processing took too long and was stopped automatically.",
+                    hint="Try choosing a lower quality preset or trimming a shorter clip.",
+                    status_code=504,
+                )
+            )
+        cancel_event.wait(0.2)
+
+    stderr_thread.join(timeout=2.0)
 
     if proc.returncode != 0:
-        stderr_text = proc.stderr.read().strip() if proc.stderr else ""
+        stderr_text = "\n".join(stderr_lines).strip()
         if stderr_text:
             print(f"[ffmpeg ERROR] rc={proc.returncode} {stderr_text[:800]}", flush=True)
         raise ClassifiedJobError(
@@ -765,6 +885,7 @@ class JobManager:
             job.current_item_index = item_pos + 1
             item.status = JobStage.PROBING
             job.status = JobStage.PROBING
+            job.stage_label = "Preparing stream"
             self._append_log(job, f"[{item_pos + 1}/{total_items}] Preparing stream.")
             self._emit_from_thread(job)
 
@@ -776,7 +897,8 @@ class JobManager:
             stream_offset_pct = [0.0]
             completed_stream_bytes = [0]
             max_item_pct = [0.0]
-            expect_two_streams = req.container not in _AUDIO_CONTAINERS and "+" in format_selector
+            is_audio_job = req.mode == JobMode.AUDIO or req.container in _AUDIO_CONTAINERS
+            expect_two_streams = not is_audio_job and "+" in format_selector
 
             def _progress_hook(d: dict[str, Any]) -> None:
                 if cancel_event.is_set():
@@ -804,6 +926,12 @@ class JobManager:
                     item.status = JobStage.DOWNLOADING
                     item.percent = round(max_item_pct[0], 1)
                     job.status = JobStage.DOWNLOADING
+                    if is_audio_job or (expect_two_streams and stream_index[0] >= 1) or (
+                        info_dict.get("vcodec") == "none" and info_dict.get("acodec") not in (None, "none")
+                    ):
+                        job.stage_label = "Downloading audio"
+                    else:
+                        job.stage_label = "Downloading video"
                     job.downloaded_bytes = completed_stream_bytes[0] + dl_bytes
                     job.total_bytes = (completed_stream_bytes[0] + tot_int) if tot_int else None
                     job.speed_bps = float(d["speed"]) if d.get("speed") else None
@@ -827,10 +955,12 @@ class JobManager:
                     item.percent = round(max_item_pct[0], 1)
                     overall = ((item_pos + (max_item_pct[0] / 100.0)) / total_items) * 95.0
                     job.percent = round(min(95.0, max(job.percent, overall)), 1)
+                    fetching_audio = stream_index[0] == 1 and expect_two_streams
+                    job.stage_label = "Downloading audio" if fetching_audio else "Merging streams"
                     log_msg = (
-                        f"[{item_pos + 1}/{total_items}] Video stream received, fetching companion track."
-                        if stream_index[0] == 1 and expect_two_streams
-                        else f"[{item_pos + 1}/{total_items}] Stream download finished, starting final processing."
+                        f"[{item_pos + 1}/{total_items}] Downloading audio stream."
+                        if fetching_audio
+                        else f"[{item_pos + 1}/{total_items}] Merging streams."
                     )
                     self._append_log(job, log_msg)
                     self._emit_from_thread(job)
@@ -849,7 +979,14 @@ class JobManager:
                 "writesubtitles": req.embed_subtitles,
                 "writeautomaticsub": req.embed_subtitles,
                 "subtitleslangs": ["en"],
+                "postprocessor_args": {"ffmpeg": ["-nostdin"]},
             }
+            if not is_audio_job and req.container in (
+                ContainerFormat.MP4,
+                ContainerFormat.MKV,
+                ContainerFormat.WEBM,
+            ):
+                shared_ydl_opts["merge_output_format"] = req.container.value
             if has_clip:
                 start_sec = clip_start or 0.0
                 end_sec = clip_end if clip_end is not None else float("inf")
@@ -858,9 +995,15 @@ class JobManager:
                 )
                 shared_ydl_opts["force_keyframes_at_cuts"] = False
 
+            dl_logger = SanitizedYtdlpLogger(self.settings.upstream_proxies_list)
+
             def _run_download(fallback_clients: bool) -> Any:
                 opts = {
-                    **build_base_ydl_opts(self.settings, fallback_clients=fallback_clients),
+                    **build_base_ydl_opts(
+                        self.settings,
+                        fallback_clients=fallback_clients,
+                        logger=dl_logger,
+                    ),
                     **shared_ydl_opts,
                 }
                 with temporary_cookies_file(cookies_txt) as cookie_path:
@@ -875,7 +1018,7 @@ class JobManager:
                 except _CancellationHookError:
                     raise
                 except yt_dlp.utils.DownloadError as first_exc:
-                    if not should_retry_with_fallback_clients(first_exc):
+                    if not should_retry_with_fallback_clients(first_exc, logger=dl_logger):
                         raise
                     print(
                         "[yt-dlp INFO] Retrying download with fallback YouTube player clients (mweb,tv,web_safari).",
@@ -935,8 +1078,9 @@ class JobManager:
             item.status = JobStage.CONVERTING
             item.percent = max(item.percent, 85.0)
             job.status = JobStage.CONVERTING
+            job.stage_label = "Merging streams"
             job.percent = round(max(job.percent, ((item_pos + 0.85) / total_items) * 95.0), 1)
-            self._append_log(job, f"[{item_pos + 1}/{total_items}] Converting to {req.container.value.upper()}.")
+            self._append_log(job, f"[{item_pos + 1}/{total_items}] Merging streams into {req.container.value.upper()}.")
             self._emit_from_thread(job)
 
             rel_posix = build_organized_relpath(
@@ -993,6 +1137,7 @@ class JobManager:
                 clip_end=eff_end,
                 tags=meta_dict,
                 cancel_event=cancel_event,
+                timeout_seconds=float(self.settings.ffmpeg_timeout_seconds),
             )
 
             # Metadata & Cover Art Tagging
@@ -1001,6 +1146,7 @@ class JobManager:
                 item.status = JobStage.TAGGING
                 item.percent = max(item.percent, 92.0)
                 job.status = JobStage.TAGGING
+                job.stage_label = "Merging streams"
                 job.percent = round(max(job.percent, ((item_pos + 0.92) / total_items) * 95.0), 1)
                 self._append_log(job, f"[{item_pos + 1}/{total_items}] Embedding tags and artwork.")
                 self._emit_from_thread(job)
@@ -1033,6 +1179,7 @@ class JobManager:
 
         # Packaging ZIP archive (always available for multi-file or structured folders)
         job.status = JobStage.PACKAGING
+        job.stage_label = "Merging streams"
         job.percent = max(job.percent, 97.0)
         self._append_log(job, "Packaging organized output bundle.")
         self._emit_from_thread(job)
@@ -1049,6 +1196,7 @@ class JobManager:
         job.speed_bps = None
         job.eta_seconds = 0
         job.status = JobStage.COMPLETED
+        job.stage_label = "Ready"
         job.expires_at = _utc_now() + timedelta(seconds=max(self.settings.job_ttl_seconds, 180))
         self._append_log(job, f"Completed {len(outputs)} file(s). Ready to save.")
 
