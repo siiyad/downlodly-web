@@ -699,7 +699,7 @@ def _sync_probe(
         "skip_download": True,
         "extract_flat": "in_playlist" if include_playlist else False,
         "noplaylist": not include_playlist,
-        "socket_timeout": 12,
+        "socket_timeout": 8,
         "retries": 0,
         "extractor_retries": 0,
         "playlistend": settings.max_playlist_items,
@@ -725,7 +725,7 @@ def _sync_probe(
         try:
             info = _run_extract(fallback_clients=False)
         except yt_dlp.utils.DownloadError as first_exc:
-            if not should_retry_with_fallback_clients(first_exc):
+            if active_logger.saw_explicit_block or not should_retry_with_fallback_clients(first_exc):
                 raise
             print(
                 "[yt-dlp INFO] Retrying probe with fallback YouTube player clients (mweb,tv,web_safari).",
@@ -736,6 +736,8 @@ def _sync_probe(
         classified = classify_media_error(exc, context="inspect")
         if classified.code == "UPSTREAM_TIMEOUT" and active_logger.saw_cloud_block:
             classified = classify_media_error("failed to extract any player response", context="inspect")
+        elif active_logger.saw_explicit_block and classified.code != "CLOUD_HOST_RESTRICTED":
+            classified = classify_media_error("http error 403", context="inspect")
         raise ProbeError.from_classified(classified) from exc
     except ValueError as exc:
         raise ProbeError(

@@ -151,16 +151,23 @@ function extractFilenameFromDisposition(
 
 export function triggerBlobDownload(blob: Blob, filename: string): void {
   const objectUrl = URL.createObjectURL(blob);
+  triggerNativeDownload(objectUrl, filename);
+  window.setTimeout(() => {
+    URL.revokeObjectURL(objectUrl);
+  }, 1500);
+}
+
+export function triggerNativeDownload(url: string, filename?: string): void {
   const anchor = document.createElement("a");
-  anchor.href = objectUrl;
-  anchor.download = filename;
+  anchor.href = url;
+  if (filename) {
+    anchor.download = filename;
+  }
+  anchor.rel = "noopener";
   anchor.style.display = "none";
   document.body.appendChild(anchor);
   anchor.click();
   document.body.removeChild(anchor);
-  window.setTimeout(() => {
-    URL.revokeObjectURL(objectUrl);
-  }, 1500);
 }
 
 async function consumeResponseAndSave(
@@ -234,17 +241,27 @@ export async function downloadOneTimeJobFile(
     signal?: AbortSignal;
   } = {},
 ): Promise<{ filename: string; bytes: number; mimeType: string }> {
-  const res = await fetch(getDownloadUrl(jobId, options.bundleZip), {
-    method: "GET",
+  const downloadUrl = getDownloadUrl(jobId, options.bundleZip);
+  const probeRes = await fetch(downloadUrl, {
+    method: "HEAD",
     cache: "no-store",
     signal: options.signal,
   });
-  if (!res.ok) throw await parseError(res);
-  return consumeResponseAndSave(
-    res,
+  if (!probeRes.ok) throw await parseError(probeRes);
+
+  const mimeType =
+    probeRes.headers.get("content-type") || "application/octet-stream";
+  const filename = extractFilenameFromDisposition(
+    probeRes.headers.get("content-disposition"),
     options.fallbackFilename || `downlodly-${jobId}`,
-    options.onProgress,
   );
+  const lengthHeader = probeRes.headers.get("content-length");
+  const parsedLen = lengthHeader ? Number(lengthHeader) : NaN;
+  const bytes = Number.isFinite(parsedLen) && parsedLen > 0 ? parsedLen : 0;
+
+  options.onProgress?.(bytes, bytes || null);
+  triggerNativeDownload(downloadUrl, filename);
+  return { filename, bytes, mimeType };
 }
 
 function isTerminalStage(status: JobRecord["status"]): boolean {
@@ -261,6 +278,15 @@ export function subscribeJobEvents(
   let closed = false;
   let es: EventSource | null = null;
   let pollTimer: number | null = null;
+  let reconnectTimer: number | null = null;
+  let sseReconnectAttempts = 0;
+
+  const stopPolling = () => {
+    if (pollTimer !== null) {
+      window.clearInterval(pollTimer);
+      pollTimer = null;
+    }
+  };
 
   const stopAll = () => {
     closed = true;
@@ -268,10 +294,11 @@ export function subscribeJobEvents(
       es.close();
       es = null;
     }
-    if (pollTimer !== null) {
-      window.clearInterval(pollTimer);
-      pollTimer = null;
+    if (reconnectTimer !== null) {
+      window.clearTimeout(reconnectTimer);
+      reconnectTimer = null;
     }
+    stopPolling();
   };
 
   const startPollingFallback = () => {
@@ -288,7 +315,7 @@ export function subscribeJobEvents(
         }
       } catch {
         consecutiveFailures += 1;
-        if (consecutiveFailures >= 5) {
+        if (consecutiveFailures >= 12) {
           stopAll();
           if (onError) onError();
         }
@@ -300,27 +327,51 @@ export function subscribeJobEvents(
     }, 1500);
   };
 
-  es = new EventSource(`/api/jobs/${encodeURIComponent(jobId)}/events`);
-  const handler = (event: MessageEvent<string>) => {
-    try {
-      const parsed = JSON.parse(event.data) as JobRecord;
-      onUpdate(parsed);
-      if (isTerminalStage(parsed.status)) {
-        stopAll();
-      }
-    } catch {
-      // Ignore malformed keep-alive chunk
-    }
-  };
-  es.addEventListener("status", handler as EventListener);
-  es.onerror = () => {
+  const connectSse = () => {
+    if (closed) return;
     if (es) {
-      es.removeEventListener("status", handler as EventListener);
       es.close();
       es = null;
     }
-    startPollingFallback();
+    const source = new EventSource(
+      `/api/jobs/${encodeURIComponent(jobId)}/events`,
+    );
+    es = source;
+
+    const handler = (event: MessageEvent<string>) => {
+      if (closed) return;
+      sseReconnectAttempts = 0;
+      stopPolling();
+      try {
+        const parsed = JSON.parse(event.data) as JobRecord;
+        onUpdate(parsed);
+        if (isTerminalStage(parsed.status)) {
+          stopAll();
+        }
+      } catch {
+        // Ignore malformed keep-alive chunk
+      }
+    };
+
+    source.addEventListener("status", handler as EventListener);
+    source.onerror = () => {
+      if (es === source) {
+        source.removeEventListener("status", handler as EventListener);
+        source.close();
+        es = null;
+      }
+      if (closed) return;
+      startPollingFallback();
+      if (sseReconnectAttempts < 5 && reconnectTimer === null) {
+        sseReconnectAttempts += 1;
+        reconnectTimer = window.setTimeout(() => {
+          reconnectTimer = null;
+          connectSse();
+        }, 1800);
+      }
+    };
   };
 
+  connectSse();
   return stopAll;
 }

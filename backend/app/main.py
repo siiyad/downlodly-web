@@ -287,7 +287,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail="Job not found.")
         return {"deleted": True}
 
-    @app.get("/api/jobs/{job_id}/download")
+    @app.api_route("/api/jobs/{job_id}/download", methods=["GET", "HEAD"])
     async def download_job_output(
         request: Request,
         job_id: str,
@@ -297,7 +297,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         supplied = _extract_job_token(request, token)
         force_zip = bundle == "zip"
         try:
-            file_path, filename, mime_type = manager.consume_download_target(
+            file_path, filename, mime_type, token_hash = manager.prepare_download_target(
                 job_id,
                 supplied,
                 force_zip=force_zip,
@@ -316,23 +316,75 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail="Completed output not available for this job.") from exc
 
         file_size = file_path.stat().st_size
+        base_headers = {
+            "Content-Disposition": build_content_disposition(filename),
+            "Accept-Ranges": "bytes",
+            "Cache-Control": "no-store, max-age=0",
+            "X-Content-Type-Options": "nosniff",
+        }
+
+        if request.method == "HEAD":
+            return Response(
+                status_code=200,
+                media_type=mime_type,
+                headers={
+                    **base_headers,
+                    "Content-Length": str(file_size),
+                },
+            )
+
+        range_header = request.headers.get("range")
+        if range_header and range_header.startswith("bytes="):
+            range_spec = range_header[6:].split(",", 1)[0].strip()
+            start_str, sep, end_str = range_spec.partition("-")
+            if sep:
+                start = int(start_str) if start_str.isdigit() else 0
+                end = int(end_str) if end_str.isdigit() else file_size - 1
+                end = min(end, file_size - 1) if file_size > 0 else 0
+                if 0 <= start <= end < file_size:
+                    length = end - start + 1
+
+                    def _iter_range():
+                        remaining = length
+                        with file_path.open("rb") as fh:
+                            fh.seek(start)
+                            while remaining > 0:
+                                chunk = fh.read(min(65536, remaining))
+                                if not chunk:
+                                    break
+                                remaining -= len(chunk)
+                                yield chunk
+
+                    return StreamingResponse(
+                        _iter_range(),
+                        status_code=206,
+                        media_type=mime_type,
+                        headers={
+                            **base_headers,
+                            "Content-Range": f"bytes {start}-{end}/{file_size}",
+                            "Content-Length": str(length),
+                        },
+                    )
 
         def _iter_and_cleanup():
+            bytes_sent = 0
+            completed_full_stream = False
             try:
                 with file_path.open("rb") as fh:
                     while chunk := fh.read(65536):
+                        bytes_sent += len(chunk)
                         yield chunk
+                completed_full_stream = bytes_sent >= file_size
             finally:
-                manager.delete_job(job_id)
+                if completed_full_stream:
+                    manager.mark_download_consumed(job_id, token_hash)
 
         return StreamingResponse(
             _iter_and_cleanup(),
             media_type=mime_type,
             headers={
-                "Content-Disposition": build_content_disposition(filename),
+                **base_headers,
                 "Content-Length": str(file_size),
-                "Cache-Control": "no-store, max-age=0",
-                "X-Content-Type-Options": "nosniff",
             },
         )
 

@@ -159,6 +159,23 @@ def _fetch_thumbnail_sync(thumb_url: str | None) -> tuple[bytes | None, str]:
         return None, "image/jpeg"
 
 
+def _resolve_binary(name: str) -> str:
+    """Resolve an executable from PATH, falling back to bundled imageio-ffmpeg if needed."""
+    found = shutil.which(name)
+    if found:
+        return found
+    if name == "ffmpeg":
+        try:
+            import imageio_ffmpeg
+
+            exe = imageio_ffmpeg.get_ffmpeg_exe()
+            if exe and Path(exe).is_file():
+                return exe
+        except Exception:
+            pass
+    return name
+
+
 def _run_ffmpeg_convert(
     source_path: Path,
     dest_path: Path,
@@ -171,7 +188,7 @@ def _run_ffmpeg_convert(
 ) -> None:
     """Convert, remux, or trim *source_path* into *dest_path* via FFmpeg (shell=False)."""
     dest_path.parent.mkdir(parents=True, exist_ok=True)
-    cmd: list[str] = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error"]
+    cmd: list[str] = [_resolve_binary("ffmpeg"), "-y", "-hide_banner", "-loglevel", "error"]
 
     if clip_start is not None:
         cmd.extend(["-ss", format_ffmpeg_time(clip_start)])
@@ -245,8 +262,9 @@ def _run_ffmpeg_convert(
         threading.Event().wait(0.2)
 
     if proc.returncode != 0:
-        if proc.stderr:
-            proc.stderr.read()
+        stderr_text = proc.stderr.read().strip() if proc.stderr else ""
+        if stderr_text:
+            print(f"[ffmpeg ERROR] rc={proc.returncode} {stderr_text[:800]}", flush=True)
         raise ClassifiedJobError(
             ClassifiedMediaError(
                 code="PROCESSING_ERROR",
@@ -510,6 +528,7 @@ class JobManager:
             JobStage.PACKAGING,
         ):
             job.status = JobStage.CANCELLED
+            job.expires_at = _utc_now() + timedelta(seconds=max(self.settings.job_ttl_seconds, 180))
             self._append_log(job, "Cancellation requested by user.")
             self._save_job(job)
             self._emit_event(job)
@@ -552,13 +571,13 @@ class JobManager:
         mime = _MIME_OVERRIDES.get(ext) or mimetypes.guess_type(target.name)[0] or "application/octet-stream"
         return target, target.name, mime
 
-    def consume_download_target(
+    def prepare_download_target(
         self,
         job_id: str,
         token: str | None,
         force_zip: bool = False,
-    ) -> tuple[Path, str, str]:
-        """Atomically claim a single-use download target, failing with 410-eligible error if already consumed."""
+    ) -> tuple[Path, str, str, str]:
+        """Validate access token and resolve download file without marking it consumed yet."""
         if not token or not _JOB_ID_PATTERN.fullmatch(job_id):
             raise PermissionError("Missing or invalid download token.")
 
@@ -581,15 +600,51 @@ class JobManager:
             if target is None or not target[0].is_file():
                 raise FileNotFoundError("Job output file not found.")
 
+            return target[0], target[1], target[2], expected_hash
+
+    def mark_download_consumed(self, job_id: str, token_hash: str) -> None:
+        """Mark one-time link as consumed and delete temporary job files from disk."""
+        with self._consume_lock:
             self._consumed_tokens[job_id] = (
-                expected_hash,
+                token_hash,
                 time.monotonic() + max(self.settings.job_ttl_seconds, 600),
             )
-            return target
+            self.delete_job(job_id)
+
+    def consume_download_target(
+        self,
+        job_id: str,
+        token: str | None,
+        force_zip: bool = False,
+    ) -> tuple[Path, str, str]:
+        """Atomically claim a single-use download target, failing with 410-eligible error if already consumed."""
+        path, filename, mime_type, token_hash = self.prepare_download_target(
+            job_id,
+            token,
+            force_zip=force_zip,
+        )
+        with self._consume_lock:
+            self._consumed_tokens[job_id] = (
+                token_hash,
+                time.monotonic() + max(self.settings.job_ttl_seconds, 600),
+            )
+        return path, filename, mime_type
 
     async def cleanup_expired_jobs(self) -> int:
         now = _utc_now()
-        expired_ids = [jid for jid, job in self.jobs.items() if job.expires_at < now]
+        active_stages = (
+            JobStage.QUEUED,
+            JobStage.PROBING,
+            JobStage.DOWNLOADING,
+            JobStage.CONVERTING,
+            JobStage.TAGGING,
+            JobStage.PACKAGING,
+        )
+        expired_ids = [
+            jid
+            for jid, job in self.jobs.items()
+            if job.status not in active_stages and job.expires_at < now
+        ]
         for jid in expired_ids:
             self.delete_job(jid)
         mono_now = time.monotonic()
@@ -630,6 +685,7 @@ class JobManager:
             except asyncio.TimeoutError:
                 cancel_event.set()
                 job.status = JobStage.FAILED
+                job.expires_at = _utc_now() + timedelta(seconds=max(self.settings.job_ttl_seconds, 180))
                 job.error = "Job exceeded maximum runtime limit."
                 job.error_detail = ErrorBody(
                     code="UPSTREAM_TIMEOUT",
@@ -642,10 +698,12 @@ class JobManager:
                 self._emit_event(job)
             except JobCancelledError:
                 job.status = JobStage.CANCELLED
+                job.expires_at = _utc_now() + timedelta(seconds=max(self.settings.job_ttl_seconds, 180))
                 self._append_log(job, "Job cancelled.")
                 self._save_job(job)
                 self._emit_event(job)
             except ClassifiedJobError as exc:
+                job.expires_at = _utc_now() + timedelta(seconds=max(self.settings.job_ttl_seconds, 180))
                 if cancel_event.is_set():
                     job.status = JobStage.CANCELLED
                 else:
@@ -660,7 +718,11 @@ class JobManager:
                     self._append_log(job, f"Failed ({exc.classified.code}): {exc.classified.title}")
                 self._save_job(job)
                 self._emit_event(job)
-            except Exception:
+            except Exception as exc:
+                import traceback
+
+                print(f"[job ERROR] job_id={job_id}: {exc}\n{traceback.format_exc()}", flush=True)
+                job.expires_at = _utc_now() + timedelta(seconds=max(self.settings.job_ttl_seconds, 180))
                 if cancel_event.is_set():
                     job.status = JobStage.CANCELLED
                 else:
@@ -710,6 +772,11 @@ class JobManager:
             item_stage_dir.mkdir(parents=True, exist_ok=True)
 
             last_emit_ts = [0.0]
+            stream_index = [0]
+            stream_offset_pct = [0.0]
+            completed_stream_bytes = [0]
+            max_item_pct = [0.0]
+            expect_two_streams = req.container not in _AUDIO_CONTAINERS and "+" in format_selector
 
             def _progress_hook(d: dict[str, Any]) -> None:
                 if cancel_event.is_set():
@@ -720,23 +787,52 @@ class JobManager:
                     dl_bytes = int(d.get("downloaded_bytes") or 0)
                     tot_bytes = d.get("total_bytes") or d.get("total_bytes_estimate")
                     tot_int = int(tot_bytes) if tot_bytes else None
-                    pct = (dl_bytes / tot_int * 100.0) if tot_int and tot_int > 0 else item.percent
-                    pct = max(0.0, min(99.5, pct))
+                    info_dict = d.get("info_dict") if isinstance(d.get("info_dict"), dict) else {}
+                    is_video_only = (
+                        expect_two_streams
+                        and stream_index[0] == 0
+                        and (info_dict.get("acodec") == "none" or info_dict.get("vcodec") not in (None, "none"))
+                    )
+                    if stream_index[0] == 0:
+                        span = 62.0 if is_video_only else 80.0
+                    else:
+                        span = max(2.0, 80.0 - stream_offset_pct[0])
+                    raw_pct = (dl_bytes / tot_int * 100.0) if tot_int and tot_int > 0 else 0.0
+                    raw_pct = max(0.0, min(100.0, raw_pct))
+                    item_pct = max(max_item_pct[0], stream_offset_pct[0] + (raw_pct / 100.0) * span)
+                    max_item_pct[0] = min(80.0, item_pct)
                     item.status = JobStage.DOWNLOADING
-                    item.percent = round(pct, 1)
+                    item.percent = round(max_item_pct[0], 1)
                     job.status = JobStage.DOWNLOADING
-                    job.downloaded_bytes = dl_bytes
-                    job.total_bytes = tot_int
+                    job.downloaded_bytes = completed_stream_bytes[0] + dl_bytes
+                    job.total_bytes = (completed_stream_bytes[0] + tot_int) if tot_int else None
                     job.speed_bps = float(d["speed"]) if d.get("speed") else None
                     job.eta_seconds = int(d["eta"]) if d.get("eta") is not None else None
-                    overall = ((item_pos + (pct / 100.0) * 0.75) / total_items) * 100.0
-                    job.percent = round(min(99.0, overall), 1)
+                    overall = ((item_pos + (max_item_pct[0] / 100.0)) / total_items) * 95.0
+                    job.percent = round(min(95.0, max(job.percent, overall)), 1)
                     if now_ts - last_emit_ts[0] >= 0.35:
                         last_emit_ts[0] = now_ts
                         self._emit_from_thread(job)
                 elif status == "finished":
-                    item.percent = 80.0
-                    self._append_log(job, f"[{item_pos + 1}/{total_items}] Download finished, preparing conversion.")
+                    finished_bytes = int(d.get("total_bytes") or d.get("downloaded_bytes") or 0)
+                    completed_stream_bytes[0] += max(0, finished_bytes)
+                    if stream_index[0] == 0 and expect_two_streams and max_item_pct[0] < 62.0:
+                        max_item_pct[0] = 62.0
+                    elif stream_index[0] == 0 and expect_two_streams:
+                        max_item_pct[0] = min(78.0, max(max_item_pct[0], 62.0))
+                    else:
+                        max_item_pct[0] = max(max_item_pct[0], 80.0)
+                    stream_offset_pct[0] = max_item_pct[0]
+                    stream_index[0] += 1
+                    item.percent = round(max_item_pct[0], 1)
+                    overall = ((item_pos + (max_item_pct[0] / 100.0)) / total_items) * 95.0
+                    job.percent = round(min(95.0, max(job.percent, overall)), 1)
+                    log_msg = (
+                        f"[{item_pos + 1}/{total_items}] Video stream received, fetching companion track."
+                        if stream_index[0] == 1 and expect_two_streams
+                        else f"[{item_pos + 1}/{total_items}] Stream download finished, starting final processing."
+                    )
+                    self._append_log(job, log_msg)
                     self._emit_from_thread(job)
 
             has_clip = clip_start is not None or clip_end is not None
@@ -837,7 +933,9 @@ class JobManager:
 
             # Convert / Remux / Trim
             item.status = JobStage.CONVERTING
+            item.percent = max(item.percent, 85.0)
             job.status = JobStage.CONVERTING
+            job.percent = round(max(job.percent, ((item_pos + 0.85) / total_items) * 95.0), 1)
             self._append_log(job, f"[{item_pos + 1}/{total_items}] Converting to {req.container.value.upper()}.")
             self._emit_from_thread(job)
 
@@ -868,7 +966,7 @@ class JobManager:
                 try:
                     dur_out = subprocess.check_output(
                         [
-                            "ffprobe",
+                            _resolve_binary("ffprobe"),
                             "-v",
                             "error",
                             "-show_entries",
@@ -901,7 +999,9 @@ class JobManager:
             embedded_tags: dict[str, str] = {}
             if req.embed_metadata:
                 item.status = JobStage.TAGGING
+                item.percent = max(item.percent, 92.0)
                 job.status = JobStage.TAGGING
+                job.percent = round(max(job.percent, ((item_pos + 0.92) / total_items) * 95.0), 1)
                 self._append_log(job, f"[{item_pos + 1}/{total_items}] Embedding tags and artwork.")
                 self._emit_from_thread(job)
                 cover_bytes = None
@@ -933,6 +1033,7 @@ class JobManager:
 
         # Packaging ZIP archive (always available for multi-file or structured folders)
         job.status = JobStage.PACKAGING
+        job.percent = max(job.percent, 97.0)
         self._append_log(job, "Packaging organized output bundle.")
         self._emit_from_thread(job)
 
@@ -948,6 +1049,7 @@ class JobManager:
         job.speed_bps = None
         job.eta_seconds = 0
         job.status = JobStage.COMPLETED
+        job.expires_at = _utc_now() + timedelta(seconds=max(self.settings.job_ttl_seconds, 180))
         self._append_log(job, f"Completed {len(outputs)} file(s). Ready to save.")
 
         # Clean up staging temp files to keep disk lean

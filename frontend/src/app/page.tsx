@@ -123,7 +123,7 @@ export default function HomePage() {
     } catch (err) {
       if (err instanceof ApiClientError && err.status === 410) {
         setJobDeliveryStatus("expired");
-        setJobDeliveryMessage(err.message);
+        setJobDeliveryMessage("This file has already been saved to your device and cleared from the server.");
         setHistoryItems(upsertLocalHistory({ ...job, consumed: true }));
       } else {
         consumedJobIdsRef.current.delete(job.job_id);
@@ -131,7 +131,7 @@ export default function HomePage() {
         setJobDeliveryMessage(
           err instanceof Error
             ? err.message
-            : "Could not finish one-time download. Click Save File to retry.",
+            : "Could not start download. Click Save to Device to retry.",
         );
       }
     }
@@ -323,7 +323,7 @@ export default function HomePage() {
         error: null,
         created_at: created.created_at,
         updated_at: created.created_at,
-        expires_at: new Date(Date.now() + 120 * 1000).toISOString(),
+        expires_at: new Date(Date.now() + 180 * 1000).toISOString(),
         organization_template: payload.organization.folder_template,
       };
       setActiveJob(initialJob);

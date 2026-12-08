@@ -1219,3 +1219,185 @@ def test_trailing_tarpit_timeout_after_403_maps_to_cloud_host_restricted(tmp_pat
             res = client.post("/api/probe", json={"url": "https://youtu.be/4VNNx1vhf5s"})
             assert res.status_code == 422
             assert res.json()["error"]["code"] == "CLOUD_HOST_RESTRICTED"
+
+
+def test_sse_disconnect_reaper_and_head_range_do_not_cancel_or_consume(tmp_path: Path) -> None:
+    """Verify SSE disconnect and expired-reaper do not cancel running jobs, and HEAD/Range do not burn 1-time download."""
+    settings = Settings(data_dir=tmp_path, job_ttl_seconds=1)
+    app = create_app(settings)
+    synthetic_src = tmp_path / "two_stream_src.mp4"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=navy:s=320x180:d=1.5",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=1.5",
+            "-c:v",
+            "libx264",
+            "-c:a",
+            "aac",
+            str(synthetic_src),
+        ],
+        check=True,
+    )
+
+    class MultiStreamYDL:
+        def __init__(self, opts):
+            self.opts = opts
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def extract_info(self, _url, download=True):
+            assert download is True
+            src = Path(self.opts["outtmpl"].replace("%(ext)s", "mp4"))
+            src.parent.mkdir(parents=True, exist_ok=True)
+            hooks = self.opts.get("progress_hooks", [])
+            # Simulate stream 1 (video) -> finish -> exceed initial 1s TTL -> stream 2 (audio) -> finish
+            for dl, tot in ((512, 1024), (1024, 1024)):
+                for h in hooks:
+                    h({
+                        "status": "downloading",
+                        "downloaded_bytes": dl,
+                        "total_bytes": tot,
+                        "info_dict": {"vcodec": "avc1", "acodec": "none"},
+                    })
+                time.sleep(0.12)
+            for h in hooks:
+                h({"status": "finished", "total_bytes": 1024, "downloaded_bytes": 1024})
+            time.sleep(1.05)  # exceed initial 1s TTL while active job is still running
+            for h in hooks:
+                h({
+                    "status": "downloading",
+                    "downloaded_bytes": 256,
+                    "total_bytes": 512,
+                    "info_dict": {"vcodec": "none", "acodec": "mp4a"},
+                })
+            for h in hooks:
+                h({"status": "finished", "total_bytes": 512, "downloaded_bytes": 512})
+            src.write_bytes(synthetic_src.read_bytes())
+            return {
+                "title": "Two Stream Clip",
+                "uploader": "UnitTest",
+                "duration": 1.5,
+            }
+
+    with TestClient(app) as client:
+        with (
+            patch("app.security.socket.getaddrinfo", return_value=[(2, 1, 6, "", ("93.184.216.34", 443))]),
+            patch("app.job_manager.yt_dlp.YoutubeDL", MultiStreamYDL),
+        ):
+            create_res = client.post(
+                "/api/jobs",
+                json={
+                    "url": "https://example.com/two-stream",
+                    "mode": "video",
+                    "container": "mp4",
+                    "quality": "720p",
+                    "embed_metadata": False,
+                    "embed_thumbnail": False,
+                },
+            )
+            assert create_res.status_code == 202
+            body = create_res.json()
+            job_id = body["job_id"]
+            token = body["access_token"]
+            auth_headers = {"X-Job-Token": token}
+
+            # Open and immediately close an SSE subscription — must never cancel the job
+            with client.stream("GET", f"/api/jobs/{job_id}/events", headers=auth_headers) as sse_res:
+                assert sse_res.status_code == 200
+                for _line in sse_res.iter_lines():
+                    break
+
+            final_job = None
+            deadline = time.time() + 12.0
+            while time.time() < deadline:
+                poll = client.get(f"/api/jobs/{job_id}", headers=auth_headers)
+                assert poll.status_code == 200
+                data = poll.json()
+                if data["status"] in ("completed", "failed", "cancelled"):
+                    final_job = data
+                    break
+                time.sleep(0.15)
+
+            assert final_job is not None
+            assert final_job["status"] == "completed"
+            assert final_job["percent"] == 100.0
+            assert len(final_job["outputs"]) == 1
+
+            # Ensure active/reaper protection also kept job alive through initial 1s TTL
+            reaped = app.state.job_manager._job_dir(job_id)
+            assert reaped.exists()
+
+            # HEAD and partial Range probes must NOT delete or burn the one-time file
+            head_res = client.head(f"/api/jobs/{job_id}/download", headers=auth_headers)
+            assert head_res.status_code == 200
+            assert int(head_res.headers["content-length"]) > 0
+            assert (settings.jobs_dir / job_id).exists()
+
+            range_res = client.get(
+                f"/api/jobs/{job_id}/download",
+                headers={**auth_headers, "Range": "bytes=0-3"},
+            )
+            assert range_res.status_code == 206
+            assert len(range_res.content) == 4
+            assert (settings.jobs_dir / job_id).exists()
+
+            # Full GET delivers all bytes and then cleans up & returns 410 on reuse
+            full_res = client.get(f"/api/jobs/{job_id}/download", headers=auth_headers)
+            assert full_res.status_code == 200
+            assert len(full_res.content) == int(head_res.headers["content-length"])
+            assert not (settings.jobs_dir / job_id).exists()
+
+            reuse_res = client.get(f"/api/jobs/{job_id}/download", headers=auth_headers)
+            assert reuse_res.status_code == 410
+            assert reuse_res.json()["error"]["code"] == "LINK_CONSUMED"
+
+
+def test_explicit_403_fails_fast_without_fallback_client_retry(tmp_path: Path) -> None:
+    """When yt-dlp logs an explicit 403/429 block, prober must fail fast without fallback retries."""
+    import yt_dlp
+
+    settings = Settings(data_dir=tmp_path)
+    app = create_app(settings)
+    attempts: list[dict[str, Any]] = []
+
+    class Immediate403YDL:
+        def __init__(self, opts):
+            self.opts = opts
+            attempts.append(opts)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def extract_info(self, _url, download=False):
+            self.opts["logger"].warning("[youtube] blocked: HTTP Error 403: Forbidden")
+            raise yt_dlp.utils.DownloadError("ERROR: [youtube] Failed to extract any player response")
+
+    with TestClient(app) as client:
+        with (
+            patch("app.security.socket.getaddrinfo", return_value=[(2, 1, 6, "", ("93.184.216.34", 443))]),
+            patch("app.prober.fetch_safe_head_sync", side_effect=RuntimeError("skip")),
+            patch("app.prober.yt_dlp.YoutubeDL", Immediate403YDL),
+        ):
+            res = client.post("/api/probe", json={"url": "https://youtu.be/4VNNx1vhf5s"})
+            assert res.status_code == 422
+            assert res.json()["error"]["code"] == "CLOUD_HOST_RESTRICTED"
+
+    assert len(attempts) == 1

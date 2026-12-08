@@ -653,7 +653,7 @@ export function StreamWorkbench({
               {jobDeliveryStatus === "saved" ? (
                 <div className="rounded-xl border border-[#bbf7d0] bg-[#f0fdf4] px-4 py-3 text-xs text-[#166534] flex items-center justify-between gap-3">
                   <span>
-                    Saved to your device and immediately removed from our servers.
+                    Download triggered — if your browser blocked automatic downloads, click Save to Device below.
                   </span>
                 </div>
               ) : jobDeliveryStatus === "expired" ? (
@@ -671,7 +671,7 @@ export function StreamWorkbench({
               ) : null}
 
               <div className="flex flex-wrap items-center gap-2.5">
-                {jobDeliveryStatus !== "saved" && jobDeliveryStatus !== "expired" ? (
+                {jobDeliveryStatus !== "expired" ? (
                   <button
                     type="button"
                     disabled={jobDeliveryStatus === "saving"}
@@ -687,17 +687,16 @@ export function StreamWorkbench({
                     )}
                     <span>
                       {jobDeliveryStatus === "saving"
-                        ? "Saving to your device..."
+                        ? "Preparing download..."
                         : activeJob.outputs.length > 1
                           ? `Save Archive (${formatBytes(activeJob.zip_size_bytes)})`
-                          : "Save File"}
+                          : "Save to Device"}
                     </span>
                   </button>
                 ) : null}
 
                 {canPickFolder &&
                 activeJob.outputs.length > 1 &&
-                jobDeliveryStatus !== "saved" &&
                 jobDeliveryStatus !== "expired" ? (
                   <button
                     type="button"
@@ -728,7 +727,6 @@ export function StreamWorkbench({
               ) : null}
 
               {activeJob.outputs.length > 1 &&
-              jobDeliveryStatus !== "saved" &&
               jobDeliveryStatus !== "expired" ? (
                 <ul className="divide-y divide-[#e2e8f0] border-t border-[#e2e8f0] pt-1">
                   {activeJob.outputs.map((out) => (

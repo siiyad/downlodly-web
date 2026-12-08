@@ -35,7 +35,7 @@ class Settings(BaseSettings):
     )
     cors_origin_regex: str = r"^https://[a-zA-Z0-9-]+\.vercel\.app$"
     max_concurrent_jobs: int = 2
-    job_ttl_seconds: int = 120
+    job_ttl_seconds: int = 180
     max_playlist_items: int = 50
     max_filesize_mb: int = 1800
     probe_timeout_seconds: int = 45

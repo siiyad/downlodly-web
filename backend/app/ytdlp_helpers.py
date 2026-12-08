@@ -14,7 +14,7 @@ _PLAYER_FALLBACK_MARKERS = (
     "unable to extract initial player response",
 )
 
-_CLOUD_BLOCK_LOG_MARKERS = (
+_EXPLICIT_HTTP_BLOCK_MARKERS = (
     "http error 403",
     "403 forbidden",
     "http error 429",
@@ -22,6 +22,10 @@ _CLOUD_BLOCK_LOG_MARKERS = (
     "confirm you're not a bot",
     "confirm you\u2019re not a bot",
     "sign in to confirm",
+)
+
+_CLOUD_BLOCK_LOG_MARKERS = (
+    *_EXPLICIT_HTTP_BLOCK_MARKERS,
     *_PLAYER_FALLBACK_MARKERS,
 )
 
@@ -32,6 +36,7 @@ class SanitizedYtdlpLogger:
     def __init__(self, proxy_url: str | None = None) -> None:
         self._proxy_url = proxy_url
         self.saw_cloud_block = False
+        self.saw_explicit_block = False
 
     def _scrub(self, msg: str) -> str:
         text = str(msg or "").strip()
@@ -41,7 +46,10 @@ class SanitizedYtdlpLogger:
 
     def _track_markers(self, text: str) -> None:
         lowered = text.lower()
-        if any(marker in lowered for marker in _CLOUD_BLOCK_LOG_MARKERS):
+        if any(marker in lowered for marker in _EXPLICIT_HTTP_BLOCK_MARKERS):
+            self.saw_explicit_block = True
+            self.saw_cloud_block = True
+        elif any(marker in lowered for marker in _CLOUD_BLOCK_LOG_MARKERS):
             self.saw_cloud_block = True
 
     def debug(self, msg: str) -> None:
@@ -91,6 +99,8 @@ def build_base_ydl_opts(
 
 
 def should_retry_with_fallback_clients(exc: Exception) -> bool:
-    """Return True when YouTube failed to extract any player response on default clients."""
+    """Return True when YouTube failed to extract any player response without explicit 403/429 blocks."""
     lowered = str(exc or "").lower()
+    if any(marker in lowered for marker in _EXPLICIT_HTTP_BLOCK_MARKERS):
+        return False
     return any(marker in lowered for marker in _PLAYER_FALLBACK_MARKERS)
