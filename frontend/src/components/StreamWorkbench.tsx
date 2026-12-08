@@ -840,7 +840,8 @@ export function StreamWorkbench({
 
     // 1. Mode A: Image or Cover Art -> in-memory Pillow stream
     if (mediaTab === "image" || mediaTab === "cover") {
-      const targetUrl = mediaTab === "image" ? probe.url : probe.thumbnail_url;
+      const targetUrl =
+        mediaTab === "image" ? (probe.direct_url || probe.url) : probe.thumbnail_url;
       if (!targetUrl) return;
       const extLabel =
         activeImageFormat === "original"
@@ -898,19 +899,25 @@ export function StreamWorkbench({
       return;
     }
 
-    // 3. Mode A: Progressive Direct Video File matching container (no trim/subtitles)
-    if (
+    // 3. Mode A: Progressive Direct Video File / Public Direct CDN matching container (no trim/subtitles)
+    const canStreamDirectVideo =
       mediaTab === "video" &&
       !isPlaylist &&
       !hasTrim &&
       !embedSubtitles &&
-      directFormat &&
-      directFormat.ext === container &&
-      (!selectedFormatId || selectedFormatId === "direct")
-    ) {
+      ((directFormat &&
+        directFormat.ext === container &&
+        (!selectedFormatId || selectedFormatId === "direct")) ||
+        (Boolean(probe.direct_url) &&
+          container === "mp4" &&
+          (!selectedFormatId ||
+            (selectedVideoFmt?.kind === "video_audio" &&
+              selectedVideoFmt?.ext === "mp4"))));
+
+    if (canStreamDirectVideo) {
       await onStartStreamDownload(
         {
-          url: probe.url,
+          url: probe.direct_url || probe.url,
           kind: "direct",
           container,
           title: customTitle.trim() || probe.title,

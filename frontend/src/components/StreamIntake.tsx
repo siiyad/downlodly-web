@@ -3,6 +3,7 @@
 import { ClipboardPaste, Link2, Loader2, Upload, X } from "lucide-react";
 import { useState, type FormEvent, type KeyboardEvent } from "react";
 import { ErrorAlertCard } from "@/components/ErrorAlertCard";
+import { PlatformLogoStrip } from "@/components/PlatformLogos";
 import type { StructuredErrorDetail } from "@/lib/types";
 
 export type IntakeMode = "link" | "local";
@@ -83,20 +84,15 @@ export function StreamIntake({
       aria-labelledby="intake-heading"
       className="w-full space-y-5"
     >
-      <div className="text-center space-y-2.5">
+      <div className="text-center space-y-3.5">
         <h1
           id="intake-heading"
           className="text-2xl sm:text-3xl font-semibold tracking-tight text-[#0f172a]"
         >
-          Download and convert open media
+          Fast media downloader
         </h1>
-        <p className="text-sm sm:text-base text-[#64748b] max-w-xl mx-auto">
-          {mode === "link"
-            ? "Paste a public stream or video link to choose a format and download."
-            : "Convert local images, extract audio, or trim MP4 right in your browser."}
-        </p>
 
-        <div className="pt-1 flex justify-center">
+        <div className="flex justify-center">
           <div
             role="tablist"
             aria-label="Media source mode"
@@ -212,9 +208,7 @@ export function StreamIntake({
               </button>
             </div>
 
-            <p className="text-center text-xs text-[#64748b]">
-              Supports open HLS (.m3u8), MP4/WebM videos, MP3/audio streams, images, and public non-DRM media.
-            </p>
+            <PlatformLogoStrip />
           </form>
 
           {activeError ? (

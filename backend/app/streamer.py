@@ -20,8 +20,14 @@ from PIL import Image, ImageOps
 from app.config import Settings
 from app.errors import classify_media_error
 from app.models import ContainerFormat, StreamDownloadKind, StreamDownloadRequest
-from app.prober import ProbeError
+from app.prober import (
+    ProbeError,
+    _is_pinterest_host,
+    _probe_pinterest_pin,
+    resolve_pinterest_canonical_url,
+)
 from app.security import (
+    STREAM_CHUNK_BYTES,
     UnsafeURLError,
     fetch_safe_head_sync,
     resolve_safe_redirect_async,
@@ -106,6 +112,8 @@ async def _fetch_safe_image_bytes(url: str, settings: Settings) -> tuple[str, st
         timeout=15.0,
         follow_redirects=False,
         proxy=settings.pick_upstream_proxy(),
+        http2=True,
+        limits=httpx.Limits(max_connections=40, max_keepalive_connections=20),
     ) as client:
         final_url, resp = await resolve_safe_redirect_async(url, client, method="GET")
         try:
@@ -115,7 +123,7 @@ async def _fetch_safe_image_bytes(url: str, settings: Settings) -> tuple[str, st
             if ctype.startswith("text/html"):
                 raise HTTPException(status_code=422, detail="URL did not return an image.")
             buf = bytearray()
-            async for chunk in resp.aiter_bytes(65536):
+            async for chunk in resp.aiter_bytes(STREAM_CHUNK_BYTES):
                 buf.extend(chunk)
                 if len(buf) > _MAX_IMAGE_BYTES:
                     raise HTTPException(status_code=413, detail="Image exceeds 25 MB limit.")
@@ -160,8 +168,8 @@ async def stream_image_download(
 
     async def _chunk_iter() -> AsyncIterator[bytes]:
         view = memoryview(out_bytes)
-        for offset in range(0, len(view), 65536):
-            yield bytes(view[offset : offset + 65536])
+        for offset in range(0, len(view), STREAM_CHUNK_BYTES):
+            yield bytes(view[offset : offset + STREAM_CHUNK_BYTES])
 
     return StreamingResponse(
         _chunk_iter(),
@@ -238,20 +246,47 @@ async def stream_direct_passthrough(
     payload: StreamDownloadRequest,
     settings: Settings,
 ) -> StreamingResponse:
-    """Pass direct progressive media chunks from upstream straight to the client."""
+    """Pass direct progressive media chunks from upstream straight to the client via HTTP/2."""
+    selected_proxy = settings.pick_upstream_proxy()
+    target_url = payload.url
+    req_headers: dict[str, str] = {}
+
     client = httpx.AsyncClient(
         timeout=httpx.Timeout(connect=10.0, read=60.0, write=10.0, pool=10.0),
         follow_redirects=False,
-        proxy=settings.pick_upstream_proxy(),
+        proxy=selected_proxy,
+        http2=True,
+        limits=httpx.Limits(max_connections=40, max_keepalive_connections=20),
     )
     try:
-        final_url, resp = await resolve_safe_redirect_async(payload.url, client, method="GET")
+        final_url, resp = await resolve_safe_redirect_async(target_url, client, method="GET")
     except UnsafeURLError:
         await client.aclose()
         raise
     except httpx.HTTPError as exc:
         await client.aclose()
         raise HTTPException(status_code=502, detail="Could not reach media source.") from exc
+
+    ctype = resp.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+    if resp.status_code in (200, 206) and ctype.startswith("text/html"):
+        await resp.aclose()
+        try:
+            resolved_url, resolved_headers, _resolved_title = await asyncio.to_thread(
+                lambda: _resolve_stream_target_sync(payload, settings, proxy=selected_proxy)
+            )
+            req_headers = {
+                k: v for k, v in resolved_headers.items() if k.lower() in ("user-agent", "referer", "origin")
+            }
+            final_url, resp = await resolve_safe_redirect_async(
+                resolved_url,
+                client,
+                method="GET",
+                headers=req_headers,
+            )
+            ctype = resp.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+        except Exception:
+            await client.aclose()
+            raise
 
     if resp.status_code not in (200, 206):
         status = resp.status_code
@@ -262,7 +297,6 @@ async def stream_direct_passthrough(
             raise ProbeError.from_classified(classified)
         raise HTTPException(status_code=502, detail="Media source unavailable.")
 
-    ctype = resp.headers.get("content-type", "").split(";", 1)[0].strip().lower()
     if ctype.startswith("text/html"):
         await resp.aclose()
         await client.aclose()
@@ -276,6 +310,7 @@ async def stream_direct_passthrough(
 
     headers: dict[str, str] = {
         "Content-Disposition": _content_disposition(filename),
+        "Accept-Ranges": resp.headers.get("accept-ranges") or "bytes",
         "Cache-Control": "no-store",
         "X-Content-Type-Options": "nosniff",
     }
@@ -285,7 +320,7 @@ async def stream_direct_passthrough(
 
     async def _stream_chunks() -> AsyncIterator[bytes]:
         try:
-            async for chunk in resp.aiter_bytes(65536):
+            async for chunk in resp.aiter_bytes(STREAM_CHUNK_BYTES):
                 if chunk:
                     yield chunk
         finally:
@@ -304,6 +339,15 @@ def _resolve_stream_target_sync(
     """Resolve a direct or extractor stream URL without downloading anything to disk."""
     safe_url = validate_external_url(payload.url)
     selected_proxy = proxy if proxy is not None else settings.pick_upstream_proxy()
+    if _is_pinterest_host(safe_url):
+        pin_res, canonical_pin_url = _probe_pinterest_pin(
+            safe_url,
+            settings,
+            proxy=selected_proxy,
+        )
+        if pin_res is not None and pin_res.direct_url:
+            return pin_res.direct_url, {}, payload.title or pin_res.title
+        safe_url = canonical_pin_url
     try:
         final_url, status, headers = fetch_safe_head_sync(
             safe_url,
@@ -487,7 +531,7 @@ async def stream_ffmpeg_pipe(
     )
     assert proc.stdout is not None
 
-    first_chunk = await asyncio.to_thread(proc.stdout.read, 65536)
+    first_chunk = await asyncio.to_thread(proc.stdout.read, STREAM_CHUNK_BYTES)
     if not first_chunk:
         if proc.poll() is None:
             proc.terminate()
@@ -508,7 +552,7 @@ async def stream_ffmpeg_pipe(
         try:
             yield first_chunk
             while True:
-                chunk = await asyncio.to_thread(proc.stdout.read, 65536)
+                chunk = await asyncio.to_thread(proc.stdout.read, STREAM_CHUNK_BYTES)
                 if not chunk:
                     break
                 yield chunk

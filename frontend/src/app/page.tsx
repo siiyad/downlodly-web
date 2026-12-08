@@ -515,9 +515,7 @@ export default function HomePage() {
       </main>
 
       <footer className="py-5 px-4 text-center border-t border-[#e2e8f0]">
-        <p className="text-xs text-[#64748b]">
-          Downlodly — Open, non-DRM media utility.
-        </p>
+        <p className="text-xs font-medium text-[#64748b]">Downlodly</p>
       </footer>
 
       <HistoryDrawer

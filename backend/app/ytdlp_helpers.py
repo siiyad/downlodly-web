@@ -32,6 +32,44 @@ _CLOUD_BLOCK_LOG_MARKERS = (
     *_PLAYER_FALLBACK_MARKERS,
 )
 
+ARIA2C_ARGS: list[str] = [
+    "-x",
+    "16",
+    "-s",
+    "16",
+    "-k",
+    "1M",
+    "--file-allocation=none",
+    "--max-connection-per-server=16",
+]
+
+HIGH_SPEED_CONCURRENT_FRAGMENTS = 12
+HIGH_SPEED_CHUNK_SIZE_BYTES = 10 * 1024 * 1024  # 10 MB
+
+
+def detect_aria2c() -> str | None:
+    """Detect aria2c binary locally on Linux/Docker or Windows."""
+    return shutil.which("aria2c")
+
+
+def build_speed_ydl_opts(*, use_aria2c: bool = True, is_hls: bool = False, has_clip: bool = False) -> dict[str, Any]:
+    """Build parallel-fragment and multi-connection transfer options for yt-dlp downloads."""
+    opts: dict[str, Any] = {
+        "concurrent_fragment_downloads": HIGH_SPEED_CONCURRENT_FRAGMENTS,
+        "http_chunk_size": HIGH_SPEED_CHUNK_SIZE_BYTES,
+    }
+    if use_aria2c and not is_hls and not has_clip:
+        aria2c_path = detect_aria2c()
+        if aria2c_path:
+            opts["external_downloader"] = {
+                "http": aria2c_path,
+                "https": aria2c_path,
+            }
+            opts["external_downloader_args"] = {
+                "aria2c": list(ARIA2C_ARGS),
+            }
+    return opts
+
 
 def _detect_js_runtimes() -> dict[str, dict[str, str]]:
     """Detect available JS runtimes (deno, node) for yt-dlp challenge solving."""

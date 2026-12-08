@@ -13,10 +13,12 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ffmpeg \
+    aria2 \
     ca-certificates \
     curl \
     && rm -rf /var/lib/apt/lists/* \
-    && ffmpeg -version
+    && ffmpeg -version \
+    && aria2c --version | head -n 2
 
 # Non-root UID 1000 for Hugging Face Spaces Docker SDK & Render compatibility
 RUN useradd -m -u 1000 appuser

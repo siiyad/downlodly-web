@@ -1,11 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import {
   cleanErrorJson,
-  fetchBackendWithColdStartRetry,
+  fetchBackendWithFailover,
   forwardBackendError,
-  getBackendBaseUrl,
   isHttpsRequest,
+  jobBackendCookieName,
   jobCookieName,
+  wrapJobTokenWithTarget,
 } from "@/lib/backend";
 
 export const dynamic = "force-dynamic";
@@ -37,8 +38,8 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   delete sanitizedBody.cookies_txt;
 
   try {
-    const upstream = await fetchBackendWithColdStartRetry(
-      `${getBackendBaseUrl()}/api/jobs`,
+    const { response: upstream, target } = await fetchBackendWithFailover(
+      "/api/jobs",
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -61,10 +62,14 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       created_at: string;
     };
 
+    const boundToken = created.access_token
+      ? wrapJobTokenWithTarget(created.access_token, target)
+      : created.access_token;
+
     const response = NextResponse.json(
       {
         job_id: created.job_id,
-        access_token: created.access_token,
+        access_token: boundToken,
         status: created.status,
         created_at: created.created_at,
         events_url: `/api/jobs/${created.job_id}/events`,
@@ -73,11 +78,19 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       { status: 202, headers: { "Cache-Control": "no-store" } },
     );
 
-    if (created.access_token && created.job_id) {
-      response.cookies.set(jobCookieName(created.job_id), created.access_token, {
+    if (boundToken && created.job_id) {
+      const secure = isHttpsRequest(request);
+      response.cookies.set(jobCookieName(created.job_id), boundToken, {
         httpOnly: true,
         sameSite: "lax",
-        secure: isHttpsRequest(request),
+        secure,
+        path: `/api/jobs/${created.job_id}`,
+        maxAge: 7200,
+      });
+      response.cookies.set(jobBackendCookieName(created.job_id), target, {
+        httpOnly: true,
+        sameSite: "lax",
+        secure,
         path: `/api/jobs/${created.job_id}`,
         maxAge: 7200,
       });

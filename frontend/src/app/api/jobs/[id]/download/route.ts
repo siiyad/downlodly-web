@@ -7,8 +7,9 @@ import {
   getBackendBaseUrl,
   isHttpsRequest,
   isValidJobId,
+  jobBackendCookieName,
   jobCookieName,
-  readJobTokenFromRequest,
+  readJobAuthFromRequest,
 } from "@/lib/backend";
 
 export const runtime = "nodejs";
@@ -25,14 +26,14 @@ async function handleDownloadProxy(
     return cleanErrorJson(404, "NOT_FOUND", "Job not found", "Job not found.");
   }
 
-  const token = readJobTokenFromRequest(request, id);
-  if (!token) {
+  const auth = readJobAuthFromRequest(request, id);
+  if (!auth) {
     return cleanErrorJson(403, "FORBIDDEN", "Access denied", "Unauthorized job access.");
   }
 
   const bundle = request.nextUrl.searchParams.get("bundle");
   const suffix = bundle === "zip" ? "?bundle=zip" : "";
-  const forwardHeaders: Record<string, string> = { "X-Job-Token": token };
+  const forwardHeaders: Record<string, string> = { "X-Job-Token": auth.token };
   const rangeHeader = request.headers.get("range");
   if (method === "GET" && rangeHeader) {
     forwardHeaders["Range"] = rangeHeader;
@@ -40,7 +41,7 @@ async function handleDownloadProxy(
 
   try {
     const upstream = await fetchBackendWithColdStartRetry(
-      `${getBackendBaseUrl()}/api/jobs/${id}/download${suffix}`,
+      `${getBackendBaseUrl(auth.target)}/api/jobs/${id}/download${suffix}`,
       {
         method,
         headers: forwardHeaders,
@@ -64,10 +65,18 @@ async function handleDownloadProxy(
     if (!upstream.ok || (method === "GET" && !upstream.body)) {
       const errorRes = await forwardBackendError(upstream);
       if (upstream.status === 410) {
+        const secure = isHttpsRequest(request);
         errorRes.cookies.set(jobCookieName(id), "", {
           httpOnly: true,
           sameSite: "lax",
-          secure: isHttpsRequest(request),
+          secure,
+          path: `/api/jobs/${id}`,
+          maxAge: 0,
+        });
+        errorRes.cookies.set(jobBackendCookieName(id), "", {
+          httpOnly: true,
+          sameSite: "lax",
+          secure,
           path: `/api/jobs/${id}`,
           maxAge: 0,
         });

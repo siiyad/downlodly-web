@@ -72,7 +72,7 @@ try {
 
     Write-Host "[OK] Tunnel health verified: 200 {`"status`":`"ok`"}" -ForegroundColor Green
     Write-Host ""
-    Write-Host "Syncing Vercel Production environment variables..." -ForegroundColor Cyan
+    Write-Host "Syncing Vercel Production primary backend (DOWNLODLY_API_URL only; fallback URL remains intact)..." -ForegroundColor Cyan
 
     Push-Location $FrontendDir
     try {

@@ -2,9 +2,8 @@ import { NextRequest } from "next/server";
 import {
   buildStreamingProxyHeaders,
   cleanErrorJson,
-  fetchBackendWithColdStartRetry,
+  fetchBackendWithFailover,
   forwardBackendError,
-  getBackendBaseUrl,
 } from "@/lib/backend";
 
 export const runtime = "nodejs";
@@ -35,8 +34,8 @@ export async function POST(request: NextRequest): Promise<Response> {
   }
 
   try {
-    const upstream = await fetchBackendWithColdStartRetry(
-      `${getBackendBaseUrl()}/api/stream-download`,
+    const { response: upstream } = await fetchBackendWithFailover(
+      "/api/stream-download",
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },

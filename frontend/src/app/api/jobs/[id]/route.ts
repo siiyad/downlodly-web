@@ -6,8 +6,9 @@ import {
   getBackendBaseUrl,
   isHttpsRequest,
   isValidJobId,
+  jobBackendCookieName,
   jobCookieName,
-  readJobTokenFromRequest,
+  readJobAuthFromRequest,
   sanitizeJobPayload,
 } from "@/lib/backend";
 
@@ -22,17 +23,17 @@ export async function GET(
     return cleanErrorJson(404, "NOT_FOUND", "Job not found", "Job not found.");
   }
 
-  const token = readJobTokenFromRequest(request, id);
-  if (!token) {
+  const auth = readJobAuthFromRequest(request, id);
+  if (!auth) {
     return cleanErrorJson(403, "FORBIDDEN", "Access denied", "Unauthorized job access.");
   }
 
   try {
     const upstream = await fetchBackendWithColdStartRetry(
-      `${getBackendBaseUrl()}/api/jobs/${id}`,
+      `${getBackendBaseUrl(auth.target)}/api/jobs/${id}`,
       {
         method: "GET",
-        headers: { "X-Job-Token": token },
+        headers: { "X-Job-Token": auth.token },
         cache: "no-store",
         timeoutMs: 15000,
         retryDelayMs: 1500,
@@ -67,17 +68,17 @@ export async function DELETE(
     return cleanErrorJson(404, "NOT_FOUND", "Job not found", "Job not found.");
   }
 
-  const token = readJobTokenFromRequest(request, id);
-  if (!token) {
+  const auth = readJobAuthFromRequest(request, id);
+  if (!auth) {
     return cleanErrorJson(403, "FORBIDDEN", "Access denied", "Unauthorized job access.");
   }
 
   try {
     const upstream = await fetchBackendWithColdStartRetry(
-      `${getBackendBaseUrl()}/api/jobs/${id}`,
+      `${getBackendBaseUrl(auth.target)}/api/jobs/${id}`,
       {
         method: "DELETE",
-        headers: { "X-Job-Token": token },
+        headers: { "X-Job-Token": auth.token },
         cache: "no-store",
         timeoutMs: 15000,
         retryDelayMs: 1500,
@@ -90,10 +91,18 @@ export async function DELETE(
     }
 
     const response = NextResponse.json({ deleted: true });
+    const secure = isHttpsRequest(request);
     response.cookies.set(jobCookieName(id), "", {
       httpOnly: true,
       sameSite: "lax",
-      secure: isHttpsRequest(request),
+      secure,
+      path: `/api/jobs/${id}`,
+      maxAge: 0,
+    });
+    response.cookies.set(jobBackendCookieName(id), "", {
+      httpOnly: true,
+      sameSite: "lax",
+      secure,
       path: `/api/jobs/${id}`,
       maxAge: 0,
     });

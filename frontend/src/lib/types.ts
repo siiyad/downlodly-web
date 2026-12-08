@@ -77,6 +77,7 @@ export interface ProbeResponse {
   source_type: "single" | "hls" | "playlist" | "audio" | "image" | string;
   url: string;
   webpage_url: string;
+  direct_url?: string | null;
   title: string;
   uploader: string;
   duration_seconds: number | null;

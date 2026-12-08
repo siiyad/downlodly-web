@@ -6,7 +6,7 @@ import {
   forwardBackendError,
   getBackendBaseUrl,
   isValidJobId,
-  readJobTokenFromRequest,
+  readJobAuthFromRequest,
 } from "@/lib/backend";
 
 export const runtime = "nodejs";
@@ -22,8 +22,8 @@ export async function GET(
     return cleanErrorJson(404, "NOT_FOUND", "Job not found", "Job not found.");
   }
 
-  const token = readJobTokenFromRequest(request, id);
-  if (!token) {
+  const auth = readJobAuthFromRequest(request, id);
+  if (!auth) {
     return cleanErrorJson(403, "FORBIDDEN", "Access denied", "Unauthorized job access.");
   }
 
@@ -32,7 +32,7 @@ export async function GET(
     return cleanErrorJson(400, "INVALID_PATH", "Invalid request", "File path is required.");
   }
 
-  const forwardHeaders: Record<string, string> = { "X-Job-Token": token };
+  const forwardHeaders: Record<string, string> = { "X-Job-Token": auth.token };
   const rangeHeader = request.headers.get("range");
   if (rangeHeader) {
     forwardHeaders["Range"] = rangeHeader;
@@ -40,7 +40,7 @@ export async function GET(
 
   try {
     const upstream = await fetchBackendWithColdStartRetry(
-      `${getBackendBaseUrl()}/api/jobs/${id}/file?path=${encodeURIComponent(relPath)}`,
+      `${getBackendBaseUrl(auth.target)}/api/jobs/${id}/file?path=${encodeURIComponent(relPath)}`,
       {
         method: "GET",
         headers: forwardHeaders,

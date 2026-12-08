@@ -125,6 +125,7 @@ if errorlevel 1 (
 )
 
 echo [OK] Local FastAPI backend is healthy on http://127.0.0.1:8000
+echo [INFO] Only DOWNLODLY_API_URL is updated; DOWNLODLY_FALLBACK_API_URL stays intact on Vercel.
 echo.
 
 powershell -NoProfile -ExecutionPolicy Bypass -File "%SCRIPTS_DIR%\tunnel-sync.ps1" ^

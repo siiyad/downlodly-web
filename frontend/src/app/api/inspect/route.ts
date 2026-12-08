@@ -1,9 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import {
   cleanErrorJson,
-  fetchBackendWithColdStartRetry,
+  fetchBackendWithFailover,
   forwardBackendError,
-  getBackendBaseUrl,
 } from "@/lib/backend";
 
 export const dynamic = "force-dynamic";
@@ -33,8 +32,8 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   }
 
   try {
-    const upstream = await fetchBackendWithColdStartRetry(
-      `${getBackendBaseUrl()}/api/probe`,
+    const { response: upstream } = await fetchBackendWithFailover(
+      "/api/probe",
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },

@@ -5,7 +5,7 @@ import {
   forwardBackendError,
   getBackendBaseUrl,
   isValidJobId,
-  readJobTokenFromRequest,
+  readJobAuthFromRequest,
   sanitizeJobPayload,
 } from "@/lib/backend";
 
@@ -21,18 +21,18 @@ export async function GET(
     return cleanErrorJson(404, "NOT_FOUND", "Job not found", "Job not found.");
   }
 
-  const token = readJobTokenFromRequest(request, id);
-  if (!token) {
+  const auth = readJobAuthFromRequest(request, id);
+  if (!auth) {
     return cleanErrorJson(403, "FORBIDDEN", "Access denied", "Unauthorized job access.");
   }
 
   try {
     const upstream = await fetchBackendWithColdStartRetry(
-      `${getBackendBaseUrl()}/api/jobs/${id}/events`,
+      `${getBackendBaseUrl(auth.target)}/api/jobs/${id}/events`,
       {
         method: "GET",
         headers: {
-          "X-Job-Token": token,
+          "X-Job-Token": auth.token,
           Accept: "text/event-stream",
         },
         cache: "no-store",

@@ -76,6 +76,7 @@ class ProbeResponse(BaseModel):
     source_type: str  # "single" | "hls" | "playlist" | "audio" | "image"
     url: str
     webpage_url: str
+    direct_url: str | None = None
     extractor: str
     title: str
     uploader: str

@@ -26,7 +26,7 @@ from app.models import (
     StreamDownloadRequest,
 )
 from app.prober import ProbeError, probe_media_url
-from app.security import UnsafePathError, UnsafeURLError, resolve_safe_redirect_async
+from app.security import STREAM_CHUNK_BYTES, UnsafePathError, UnsafeURLError, resolve_safe_redirect_async
 from app.streamer import build_content_disposition, handle_stream_download
 
 
@@ -401,7 +401,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                             _read_file_chunk,
                             file_path,
                             offset,
-                            min(262144, remaining),
+                            min(STREAM_CHUNK_BYTES, remaining),
                         )
                         if not chunk:
                             break
@@ -429,7 +429,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         _read_file_chunk,
                         file_path,
                         offset,
-                        262144,
+                        STREAM_CHUNK_BYTES,
                     )
                     if not chunk:
                         break
@@ -475,6 +475,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             timeout=10.0,
             follow_redirects=False,
             proxy=cfg.pick_upstream_proxy(),
+            http2=True,
+            limits=httpx.Limits(max_connections=40, max_keepalive_connections=20),
         ) as client:
             try:
                 _final_url, resp = await resolve_safe_redirect_async(url, client, method="GET")
@@ -490,7 +492,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 if not ctype.startswith("image/"):
                     raise HTTPException(status_code=422, detail="Remote URL did not return an image.")
                 buf = bytearray()
-                async for chunk in resp.aiter_bytes(65536):
+                async for chunk in resp.aiter_bytes(STREAM_CHUNK_BYTES):
                     buf.extend(chunk)
                     if len(buf) > 6 * 1024 * 1024:
                         raise HTTPException(status_code=413, detail="Thumbnail exceeds size limit.")

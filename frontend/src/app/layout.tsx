@@ -17,9 +17,9 @@ const jetbrainsMono = JetBrains_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Downlodly — Open Media Utility",
+  title: "Downlodly — Fast Media Downloader",
   description:
-    "Inspect, convert, trim, and download open, non-DRM media streams cleanly.",
+    "Download videos, audio, and images quickly with clean format selection.",
 };
 
 export default function RootLayout({

@@ -36,6 +36,7 @@ from app.models import (
     JobStage,
     OutputFileInfo,
 )
+from app.prober import _is_pinterest_host, resolve_pinterest_canonical_url
 from app.security import (
     UnsafeURLError,
     build_organized_relpath,
@@ -47,6 +48,7 @@ from app.tagger import embed_media_metadata, format_ffmpeg_time, parse_timestamp
 from app.ytdlp_helpers import (
     SanitizedYtdlpLogger,
     build_base_ydl_opts,
+    build_speed_ydl_opts,
     should_retry_with_fallback_clients,
 )
 
@@ -996,8 +998,25 @@ class JobManager:
                 shared_ydl_opts["force_keyframes_at_cuts"] = False
 
             dl_logger = SanitizedYtdlpLogger(self.settings.upstream_proxies_list)
+            target_item_url = item.url
+            if _is_pinterest_host(target_item_url):
+                try:
+                    target_item_url, _pin_id = resolve_pinterest_canonical_url(
+                        target_item_url,
+                        self.settings,
+                    )
+                except UnsafeURLError:
+                    raise
+                except Exception:
+                    pass
+            is_hls_job = req.mode == JobMode.HLS_REMUX or ".m3u8" in target_item_url.lower()
 
-            def _run_download(fallback_clients: bool) -> Any:
+            def _run_download(fallback_clients: bool, *, use_aria2c: bool = True) -> Any:
+                speed_opts = build_speed_ydl_opts(
+                    use_aria2c=use_aria2c,
+                    is_hls=is_hls_job,
+                    has_clip=has_clip,
+                )
                 opts = {
                     **build_base_ydl_opts(
                         self.settings,
@@ -1005,26 +1024,59 @@ class JobManager:
                         logger=dl_logger,
                     ),
                     **shared_ydl_opts,
+                    **speed_opts,
                 }
                 with temporary_cookies_file(cookies_txt) as cookie_path:
                     if cookie_path is not None:
                         opts["cookiefile"] = str(cookie_path)
                     with yt_dlp.YoutubeDL(opts) as ydl:
-                        return ydl.extract_info(item.url, download=True)
+                        return ydl.extract_info(target_item_url, download=True)
 
             try:
                 try:
-                    info = _run_download(fallback_clients=False)
+                    info = _run_download(fallback_clients=False, use_aria2c=True)
                 except _CancellationHookError:
                     raise
                 except yt_dlp.utils.DownloadError as first_exc:
-                    if not should_retry_with_fallback_clients(first_exc, logger=dl_logger):
-                        raise
-                    print(
-                        "[yt-dlp INFO] Retrying download with fallback YouTube player clients (mweb,tv,web_safari).",
-                        flush=True,
+                    speed_probe = build_speed_ydl_opts(
+                        use_aria2c=True,
+                        is_hls=is_hls_job,
+                        has_clip=has_clip,
                     )
-                    info = _run_download(fallback_clients=True)
+                    err_lower = str(first_exc or "").lower()
+                    aria2_failed = (
+                        "external_downloader" in speed_probe
+                        and (
+                            "aria2c" in err_lower
+                            or "exited with code" in err_lower
+                            or "external downloader" in err_lower
+                        )
+                    )
+                    if aria2_failed:
+                        print(
+                            "[yt-dlp INFO] External downloader failed; falling back to native parallel transfer.",
+                            flush=True,
+                        )
+                        try:
+                            info = _run_download(fallback_clients=False, use_aria2c=False)
+                        except _CancellationHookError:
+                            raise
+                        except yt_dlp.utils.DownloadError as native_exc:
+                            if not should_retry_with_fallback_clients(native_exc, logger=dl_logger):
+                                raise
+                            print(
+                                "[yt-dlp INFO] Retrying download with fallback YouTube player clients (mweb,tv,web_safari).",
+                                flush=True,
+                            )
+                            info = _run_download(fallback_clients=True, use_aria2c=False)
+                    else:
+                        if not should_retry_with_fallback_clients(first_exc, logger=dl_logger):
+                            raise
+                        print(
+                            "[yt-dlp INFO] Retrying download with fallback YouTube player clients (mweb,tv,web_safari).",
+                            flush=True,
+                        )
+                        info = _run_download(fallback_clients=True, use_aria2c=False)
             except _CancellationHookError as exc:
                 raise JobCancelledError() from exc
             except yt_dlp.utils.DownloadError as exc:

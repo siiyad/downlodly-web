@@ -23,6 +23,9 @@ class UnsafePathError(ValueError):
     """Raised when a resolved path escapes its allowed root directory."""
 
 
+STREAM_CHUNK_BYTES = 262_144  # 256 KB high-throughput streaming chunk size
+
+
 _WINDOWS_RESERVED = {
     "CON",
     "PRN",
@@ -236,16 +239,23 @@ def fetch_safe_head_sync(
     timeout: float = 6.0,
     proxy: str | None = None,
     max_redirects: int = 4,
+    headers: dict[str, str] | None = None,
 ) -> tuple[str, int, dict[str, str]]:
     """Follow up to *max_redirects* hops while validating every target against SSRF."""
     current = validate_external_url(url)
-    headers = {"User-Agent": "Downlodly/1.0"}
+    req_headers = {"User-Agent": "Downlodly/1.0", **(headers or {})}
 
-    with httpx.Client(timeout=timeout, follow_redirects=False, proxy=proxy) as client:
+    with httpx.Client(
+        timeout=timeout,
+        follow_redirects=False,
+        proxy=proxy,
+        http2=True,
+        limits=httpx.Limits(max_connections=30, max_keepalive_connections=15),
+    ) as client:
         for _ in range(max_redirects + 1):
-            resp = client.head(current, headers=headers)
+            resp = client.head(current, headers=req_headers)
             if resp.status_code in (405, 501):
-                with client.stream("GET", current, headers=headers) as stream_resp:
+                with client.stream("GET", current, headers=req_headers) as stream_resp:
                     if stream_resp.status_code in (301, 302, 303, 307, 308):
                         loc = stream_resp.headers.get("location")
                         if not loc:
@@ -273,14 +283,21 @@ def fetch_safe_bytes_sync(
     timeout: float = 12.0,
     proxy: str | None = None,
     max_redirects: int = 4,
+    headers: dict[str, str] | None = None,
 ) -> tuple[str, int, dict[str, str], bytes]:
     """Download up to *max_bytes* in memory while enforcing SSRF checks on every redirect."""
     current = validate_external_url(url)
-    headers = {"User-Agent": "Downlodly/1.0"}
+    req_headers = {"User-Agent": "Downlodly/1.0", **(headers or {})}
 
-    with httpx.Client(timeout=timeout, follow_redirects=False, proxy=proxy) as client:
+    with httpx.Client(
+        timeout=timeout,
+        follow_redirects=False,
+        proxy=proxy,
+        http2=True,
+        limits=httpx.Limits(max_connections=30, max_keepalive_connections=15),
+    ) as client:
         for _ in range(max_redirects + 1):
-            with client.stream("GET", current, headers=headers) as resp:
+            with client.stream("GET", current, headers=req_headers) as resp:
                 if resp.status_code in (301, 302, 303, 307, 308):
                     loc = resp.headers.get("location")
                     if not loc:
@@ -289,7 +306,7 @@ def fetch_safe_bytes_sync(
                     continue
 
                 buf = bytearray()
-                for chunk in resp.iter_bytes(65536):
+                for chunk in resp.iter_bytes(STREAM_CHUNK_BYTES):
                     buf.extend(chunk)
                     if len(buf) > max_bytes:
                         raise ValueError("Remote media exceeds the 25 MB limit.")

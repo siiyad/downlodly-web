@@ -1743,3 +1743,293 @@ def test_backend_without_shared_secret_ignores_extra_key_header(tmp_path: Path) 
             )
             assert res.status_code == 200
             assert res.json()["title"] == "Render Fallback OK"
+
+
+def test_pinterest_video_and_image_pin_extraction_with_ssrf_guard(tmp_path: Path) -> None:
+    """Verify pin.it redirect resolution, Pinterest video & HD image extraction, and SSRF checks."""
+    import io
+    import json
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.new("RGB", (600, 900), (230, 0, 35)).save(buf, format="JPEG")
+    pin_jpg_bytes = buf.getvalue()
+
+    video_api_payload = json.dumps(
+        {
+            "resource_response": {
+                "data": {
+                    "id": "9876543210",
+                    "title": "Aesthetic Desk Setup Video",
+                    "domain": "Uploaded by user",
+                    "closeup_attribution": {"full_name": "Studio Pin"},
+                    "images": {
+                        "orig": {"url": "https://i.pinimg.com/originals/aa/bb/cc/thumb.jpg", "width": 720, "height": 1280}
+                    },
+                    "videos": {
+                        "video_list": {
+                            "V_720P": {
+                                "url": "https://v1.pinimg.com/videos/mc/720p/aa/bb/cc/demo.mp4",
+                                "width": 720,
+                                "height": 1280,
+                                "duration": 14500,
+                            },
+                            "V_HLSV4": {
+                                "url": "https://v1.pinimg.com/videos/iht/hls/aa/bb/cc/demo.m3u8",
+                                "width": 720,
+                                "height": 1280,
+                                "duration": 14500,
+                            },
+                        }
+                    },
+                }
+            }
+        }
+    ).encode("utf-8")
+
+    image_api_payload = json.dumps(
+        {
+            "resource_response": {
+                "data": {
+                    "id": "1122334455",
+                    "title": "Minimal Architecture Poster",
+                    "closeup_attribution": {"full_name": "Arch Studio"},
+                    "images": {
+                        "736x": {"url": "https://i.pinimg.com/736x/11/22/33/poster.jpg", "width": 736, "height": 1104},
+                        "orig": {"url": "https://i.pinimg.com/originals/11/22/33/poster.jpg", "width": 600, "height": 900},
+                    },
+                }
+            }
+        }
+    ).encode("utf-8")
+
+    class FakeSyncResp:
+        def __init__(self, status_code: int, headers: dict[str, str], body: bytes = b"") -> None:
+            self.status_code = status_code
+            self.headers = headers
+            self._body = body
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def iter_bytes(self, _chunk_size: int = 262144):
+            if self._body:
+                yield self._body
+
+    class FakeSyncClient:
+        def __init__(self, **_kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def head(self, url: str, **_kwargs):
+            if "pin.it/demo123" in url:
+                return FakeSyncResp(302, {"location": "https://www.pinterest.com/pin/9876543210/"})
+            if "pin.it/ssrf" in url:
+                return FakeSyncResp(302, {"location": "http://127.0.0.1:8080/internal.jpg"})
+            return FakeSyncResp(200, {"content-type": "text/html"})
+
+        def stream(self, _method: str, url: str, **_kwargs):
+            if "PinResource" in url and "9876543210" in url:
+                return FakeSyncResp(200, {"content-type": "application/json"}, video_api_payload)
+            if "PinResource" in url and "1122334455" in url:
+                return FakeSyncResp(200, {"content-type": "application/json"}, image_api_payload)
+            if "i.pinimg.com/originals/11/22/33/poster.jpg" in url:
+                return FakeSyncResp(
+                    200,
+                    {"content-type": "image/jpeg", "content-length": str(len(pin_jpg_bytes))},
+                    pin_jpg_bytes,
+                )
+            return FakeSyncResp(404, {"content-type": "text/plain"}, b"")
+
+    settings = Settings(data_dir=tmp_path)
+    app = create_app(settings)
+
+    with (
+        TestClient(app) as client,
+        patch("app.security.socket.getaddrinfo", return_value=[(2, 1, 6, "", ("93.184.216.34", 443))]),
+        patch("app.security.httpx.Client", FakeSyncClient),
+    ):
+        # 1. pin.it short link -> Pinterest Video Pin with direct_url + HLS & MP4 formats
+        vid_res = client.post("/api/probe", json={"url": "https://pin.it/demo123"})
+        assert vid_res.status_code == 200
+        vid_body = vid_res.json()
+        assert vid_body["source_type"] == "single"
+        assert vid_body["webpage_url"] == "https://www.pinterest.com/pin/9876543210/"
+        assert vid_body["direct_url"] == "https://v1.pinimg.com/videos/mc/720p/aa/bb/cc/demo.mp4"
+        assert vid_body["title"] == "Aesthetic Desk Setup Video"
+        assert any(f["format_id"] == "V_720P" and f["kind"] == "video_audio" for f in vid_body["formats"])
+        assert any(f["format_id"] == "V_HLSV4" and f["kind"] == "hls" for f in vid_body["formats"])
+
+        # 2. Regional in.pinterest.com Image Pin -> original HD image with Pillow formats
+        img_res = client.post("/api/probe", json={"url": "https://in.pinterest.com/pin/minimal-poster--1122334455/"})
+        assert img_res.status_code == 200
+        img_body = img_res.json()
+        assert img_body["source_type"] == "image"
+        assert img_body["title"] == "Minimal Architecture Poster"
+        assert img_body["direct_url"] == "https://i.pinimg.com/originals/11/22/33/poster.jpg"
+        assert img_body["image_info"]["width"] == 600
+        assert img_body["image_info"]["height"] == 900
+        assert set(img_body["image_info"]["output_formats"]) >= {"original", "png", "jpg", "webp"}
+
+        # 3. SSRF protection blocks pin.it redirect to loopback
+        ssrf_res = client.post("/api/probe", json={"url": "https://pin.it/ssrf"})
+        assert ssrf_res.status_code == 400
+        assert ssrf_res.json()["error"]["code"] == "UNSAFE_URL"
+
+
+def test_aria2c_speed_options_and_native_fallback_on_nonzero_exit(tmp_path: Path) -> None:
+    """Verify parallel fragment/aria2c options and automatic native yt-dlp fallback if aria2c exits non-zero."""
+    import yt_dlp
+    from app.ytdlp_helpers import ARIA2C_ARGS, build_speed_ydl_opts
+
+    with patch("app.ytdlp_helpers.shutil.which", return_value="/usr/bin/aria2c"):
+        direct_opts = build_speed_ydl_opts(use_aria2c=True, is_hls=False, has_clip=False)
+        assert direct_opts["concurrent_fragment_downloads"] == 12
+        assert direct_opts["http_chunk_size"] == 10_485_760
+        assert direct_opts["external_downloader"] == {"http": "/usr/bin/aria2c", "https": "/usr/bin/aria2c"}
+        assert direct_opts["external_downloader_args"]["aria2c"] == ARIA2C_ARGS
+
+        hls_opts = build_speed_ydl_opts(use_aria2c=True, is_hls=True, has_clip=False)
+        assert hls_opts["concurrent_fragment_downloads"] == 12
+        assert "external_downloader" not in hls_opts
+
+    synthetic_src = tmp_path / "aria_fallback.mp4"
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+            "-f", "lavfi", "-i", "testsrc=duration=1.0:size=320x240:rate=24",
+            "-f", "lavfi", "-i", "sine=frequency=440:duration=1.0",
+            "-c:v", "libx264", "-c:a", "aac", str(synthetic_src),
+        ],
+        check=True,
+    )
+
+    seen_attempts: list[dict] = []
+
+    class AriaFailThenNativeYDL:
+        def __init__(self, opts):
+            self.opts = opts
+            seen_attempts.append(opts)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def extract_info(self, _url, download=True):
+            assert download is True
+            if "external_downloader" in self.opts:
+                raise yt_dlp.utils.DownloadError("ERROR: aria2c exited with code 1")
+            out_path = Path(self.opts["outtmpl"].replace("%(ext)s", "mp4"))
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_bytes(synthetic_src.read_bytes())
+            return {"title": "Native Fallback Success", "uploader": "Tester", "duration": 1.0}
+
+    settings = Settings(data_dir=tmp_path)
+    app = create_app(settings)
+
+    with (
+        TestClient(app) as client,
+        patch("app.security.socket.getaddrinfo", return_value=[(2, 1, 6, "", ("93.184.216.34", 443))]),
+        patch("app.ytdlp_helpers.detect_aria2c", return_value="/usr/bin/aria2c"),
+        patch("app.job_manager.yt_dlp.YoutubeDL", AriaFailThenNativeYDL),
+    ):
+        res = client.post(
+            "/api/jobs",
+            json={
+                "url": "https://example.com/progressive.mp4",
+                "mode": "video",
+                "container": "mp4",
+                "embed_metadata": False,
+                "embed_thumbnail": False,
+            },
+        )
+        assert res.status_code == 202
+        created = res.json()
+        job_id = created["job_id"]
+        headers = {"X-Job-Token": created["access_token"]}
+
+        final_job = None
+        for _ in range(40):
+            st = client.get(f"/api/jobs/{job_id}", headers=headers).json()
+            if st["status"] in ("completed", "failed"):
+                final_job = st
+                break
+            time.sleep(0.1)
+
+        assert final_job is not None
+        assert final_job["status"] == "completed"
+        assert len(seen_attempts) == 2
+        assert "external_downloader" in seen_attempts[0]
+        assert "external_downloader" not in seen_attempts[1]
+        assert seen_attempts[1]["concurrent_fragment_downloads"] == 12
+
+
+def test_mobile_206_partial_content_multichunk_and_ttl_grace(tmp_path: Path) -> None:
+    """Verify >256 KB 206 Partial Content streaming and 3-minute download grace window."""
+    import hashlib
+    from datetime import datetime, timedelta, timezone
+    from app.models import JobMode, JobRecord, JobStage, OutputFileInfo
+
+    settings = Settings(data_dir=tmp_path)
+    assert settings.job_ttl_seconds >= 180
+    app = create_app(settings)
+
+    with TestClient(app) as client:
+        manager = app.state.job_manager
+        job_id = "123456abcdef"
+        token = "multichunk-token-abc123456789"
+        token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+        out_dir = manager._job_dir(job_id) / "output"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        payload = (b"DOWNLODLY-CHUNK-" * 20000)  # 320 KB (> 256 KB chunk)
+        (out_dir / "large.mp4").write_bytes(payload)
+
+        now = datetime.now(timezone.utc)
+        manager.jobs[job_id] = JobRecord(
+            job_id=job_id,
+            status=JobStage.COMPLETED,
+            stage_label="Ready",
+            mode=JobMode.VIDEO,
+            container=ContainerFormat.MP4,
+            title="Large Range Test",
+            source_url="https://example.com/large.mp4",
+            percent=100.0,
+            outputs=[
+                OutputFileInfo(
+                    relative_path="large.mp4",
+                    filename="large.mp4",
+                    size_bytes=len(payload),
+                    mime_type="video/mp4",
+                    sha256="deadbeef",
+                )
+            ],
+            created_at=now,
+            updated_at=now,
+            expires_at=now + timedelta(seconds=180),
+            organization_template="flat",
+        )
+        manager._job_token_hashes[job_id] = token_hash
+        manager._save_token_hash(job_id, token_hash)
+        manager._save_job(manager.jobs[job_id])
+
+        # Request a 300 KB range spanning multiple 256 KB chunks
+        end_idx = 300 * 1024 - 1
+        r_res = client.get(
+            f"/api/jobs/{job_id}/download?token={token}",
+            headers={"Range": f"bytes=0-{end_idx}"},
+        )
+        assert r_res.status_code == 206
+        assert r_res.headers["accept-ranges"] == "bytes"
+        assert r_res.headers["content-range"] == f"bytes 0-{end_idx}/{len(payload)}"
+        assert r_res.content == payload[: end_idx + 1]
+        assert (settings.jobs_dir / job_id).exists()

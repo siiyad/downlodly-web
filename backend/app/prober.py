@@ -11,7 +11,7 @@ import subprocess
 from datetime import datetime, timezone
 from pathlib import PurePosixPath
 from typing import Any
-from urllib.parse import unquote, urlparse
+from urllib.parse import quote, unquote, urlparse
 
 import yt_dlp
 from PIL import Image, ImageOps
@@ -354,6 +354,7 @@ def _probe_image_in_memory(
         source_type="image",
         url=url,
         webpage_url=url,
+        direct_url=resolved_url,
         extractor="Image",
         title=stem,
         uploader=domain_host,
@@ -466,7 +467,7 @@ def _probe_direct_via_ffprobe(
         "-v",
         "error",
         "-rw_timeout",
-        "12000000",
+        "15000000",
         "-print_format",
         "json",
         "-show_format",
@@ -483,7 +484,7 @@ def _probe_direct_via_ffprobe(
             cmd,
             capture_output=True,
             text=True,
-            timeout=15,
+            timeout=25,
             env=env,
         )
     except (subprocess.SubprocessError, OSError):
@@ -656,6 +657,7 @@ def _probe_direct_via_ffprobe(
         source_type=source_type,
         url=url,
         webpage_url=url,
+        direct_url=None if is_hls else url,
         extractor="Direct",
         title=title,
         uploader=uploader,
@@ -676,6 +678,394 @@ def _probe_direct_via_ffprobe(
     )
 
 
+_PINTEREST_PIN_ID_RE = re.compile(r"/pin/(?:[^/?#]+--)?(\d+)")
+_PINTEREST_HOST_RE = re.compile(r"^(?:[a-z0-9-]+\.)?(?:pinterest\.[a-z.]+|pin\.it)$")
+_BROWSER_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
+
+
+def _is_pinterest_host(url: str) -> bool:
+    host = (urlparse(url).hostname or "").lower()
+    return bool(_PINTEREST_HOST_RE.fullmatch(host))
+
+
+def resolve_pinterest_canonical_url(
+    url: str,
+    settings: Settings,
+    *,
+    proxy: str | None = None,
+) -> tuple[str, str | None]:
+    """Resolve pin.it short links and regional Pinterest pin URLs safely with SSRF checks."""
+    selected_proxy = proxy if proxy is not None else settings.pick_upstream_proxy()
+    current = validate_external_url(url)
+    match = _PINTEREST_PIN_ID_RE.search(urlparse(current).path)
+    if match:
+        pin_id = match.group(1)
+        return f"https://www.pinterest.com/pin/{pin_id}/", pin_id
+
+    host = (urlparse(current).hostname or "").lower()
+    if host == "pin.it" or host.endswith(".pin.it") or "/pin/" not in urlparse(current).path:
+        try:
+            final_url, _status, _hdrs = fetch_safe_head_sync(
+                current,
+                timeout=6.0,
+                proxy=selected_proxy,
+                max_redirects=6,
+                headers={"User-Agent": _BROWSER_UA},
+            )
+            current = final_url
+        except UnsafeURLError:
+            raise
+        except Exception:
+            pass
+
+        match = _PINTEREST_PIN_ID_RE.search(urlparse(current).path)
+        if match:
+            pin_id = match.group(1)
+            return f"https://www.pinterest.com/pin/{pin_id}/", pin_id
+
+        # Some pin.it links return a 200 HTML page containing a canonical/meta refresh target
+        try:
+            resolved_url, status, _hdrs, raw = fetch_safe_bytes_sync(
+                current,
+                max_bytes=512 * 1024,
+                timeout=8.0,
+                proxy=selected_proxy,
+                max_redirects=6,
+                headers={"User-Agent": _BROWSER_UA},
+            )
+            current = resolved_url
+            match = _PINTEREST_PIN_ID_RE.search(urlparse(current).path)
+            if match:
+                pin_id = match.group(1)
+                return f"https://www.pinterest.com/pin/{pin_id}/", pin_id
+            if status == 200 and raw:
+                snippet = raw[:131072].decode("utf-8", errors="ignore")
+                pin_match = re.search(
+                    r"https?://(?:[a-z0-9-]+\.)?pinterest\.[a-z.]+/pin/(?:[^\"'\s<>]+--)?(\d+)",
+                    snippet,
+                )
+                if pin_match:
+                    pin_id = pin_match.group(1)
+                    return f"https://www.pinterest.com/pin/{pin_id}/", pin_id
+        except UnsafeURLError:
+            raise
+        except Exception:
+            pass
+
+    return current, None
+
+
+def _pick_best_pinterest_image(images: dict[str, Any] | None) -> str | None:
+    if not isinstance(images, dict):
+        return None
+    orig = images.get("orig")
+    if isinstance(orig, dict) and isinstance(orig.get("url"), str):
+        return orig["url"]
+    best_url: str | None = None
+    best_area = -1
+    for item in images.values():
+        if not isinstance(item, dict):
+            continue
+        cand = item.get("url")
+        if not isinstance(cand, str) or not cand.startswith(("http://", "https://")):
+            continue
+        w = int(item.get("width") or 0)
+        h = int(item.get("height") or 0)
+        area = w * h
+        if area > best_area:
+            best_area = area
+            best_url = cand
+    return best_url
+
+
+def _collect_pinterest_video_list(data: dict[str, Any]) -> dict[str, Any]:
+    videos = data.get("videos")
+    if isinstance(videos, dict) and isinstance(videos.get("video_list"), dict):
+        return videos["video_list"]
+    story = data.get("story_pin_data")
+    if isinstance(story, dict):
+        for page in story.get("pages") or []:
+            if not isinstance(page, dict):
+                continue
+            for block in page.get("blocks") or []:
+                if not isinstance(block, dict):
+                    continue
+                vid = block.get("video")
+                if isinstance(vid, dict) and isinstance(vid.get("video_list"), dict):
+                    return vid["video_list"]
+    return {}
+
+
+def _probe_pinterest_pin(
+    url: str,
+    settings: Settings,
+    *,
+    proxy: str | None = None,
+) -> tuple[ProbeResponse | None, str]:
+    """Extract Pinterest video or original HD image pins cleanly with SSRF protection."""
+    selected_proxy = proxy if proxy is not None else settings.pick_upstream_proxy()
+    canonical_url, pin_id = resolve_pinterest_canonical_url(url, settings, proxy=selected_proxy)
+    if not pin_id:
+        return None, canonical_url
+
+    pin_data: dict[str, Any] | None = None
+    api_query = quote(
+        json.dumps(
+            {"options": {"field_set_key": "unauth_react_main_pin", "id": pin_id}},
+            separators=(",", ":"),
+        )
+    )
+    api_url = f"https://www.pinterest.com/resource/PinResource/get/?data={api_query}"
+    try:
+        _u, status, _hdrs, raw = fetch_safe_bytes_sync(
+            api_url,
+            max_bytes=4 * 1024 * 1024,
+            timeout=10.0,
+            proxy=selected_proxy,
+            headers={
+                "User-Agent": _BROWSER_UA,
+                "Accept": "application/json, text/javascript, */*; q=0.01",
+                "Referer": canonical_url,
+                "X-Pinterest-PWS-Handler": "www/[username].js",
+            },
+        )
+        if status == 200 and raw:
+            parsed_json = json.loads(raw.decode("utf-8", errors="ignore"))
+            cand = (parsed_json.get("resource_response") or {}).get("data")
+            if isinstance(cand, dict):
+                pin_data = cand
+    except UnsafeURLError:
+        raise
+    except Exception:
+        pin_data = None
+
+    if pin_data:
+        domain = str(pin_data.get("domain") or "").lower()
+        embed = pin_data.get("embed")
+        if domain != "uploaded by user" and isinstance(embed, dict) and embed.get("src"):
+            return None, canonical_url
+
+        raw_title = (
+            pin_data.get("title")
+            or pin_data.get("grid_title")
+            or pin_data.get("seo_title")
+            or pin_data.get("description")
+            or f"Pinterest Pin {pin_id}"
+        )
+        title = str(raw_title).strip().splitlines()[0][:120].strip() or f"Pinterest Pin {pin_id}"
+        attrib = pin_data.get("closeup_attribution") or pin_data.get("pinner") or {}
+        uploader = (
+            str(
+                (attrib.get("full_name") if isinstance(attrib, dict) else None)
+                or (attrib.get("username") if isinstance(attrib, dict) else None)
+                or "Pinterest"
+            ).strip()
+            or "Pinterest"
+        )
+        images = pin_data.get("images")
+        if not isinstance(images, dict):
+            story = pin_data.get("story_pin_data")
+            if isinstance(story, dict):
+                for page in story.get("pages") or []:
+                    if not isinstance(page, dict):
+                        continue
+                    if isinstance(page.get("image"), dict) and isinstance(page["image"].get("images"), dict):
+                        images = page["image"]["images"]
+                        break
+                    for block in page.get("blocks") or []:
+                        if isinstance(block, dict) and isinstance(block.get("image"), dict):
+                            blk_imgs = block["image"].get("images")
+                            if isinstance(blk_imgs, dict):
+                                images = blk_imgs
+                                break
+                    if isinstance(images, dict):
+                        break
+
+        thumb_url = _pick_best_pinterest_image(images if isinstance(images, dict) else None)
+        if thumb_url:
+            try:
+                thumb_url = validate_external_url(thumb_url)
+            except UnsafeURLError:
+                thumb_url = None
+
+        video_list = _collect_pinterest_video_list(pin_data)
+        if video_list:
+            raw_formats: list[dict[str, Any]] = []
+            best_direct_mp4: str | None = None
+            best_mp4_area = -1
+            duration_sec: float | None = None
+
+            for fmt_id, fmt_dict in video_list.items():
+                if not isinstance(fmt_dict, dict):
+                    continue
+                fmt_url = fmt_dict.get("url")
+                if not isinstance(fmt_url, str) or not fmt_url.startswith(("http://", "https://")):
+                    continue
+                try:
+                    fmt_url = validate_external_url(fmt_url)
+                except UnsafeURLError:
+                    continue
+
+                dur_ms = fmt_dict.get("duration")
+                if dur_ms and not duration_sec:
+                    try:
+                        duration_sec = round(float(dur_ms) / 1000.0, 2)
+                    except (TypeError, ValueError):
+                        pass
+
+                width = fmt_dict.get("width")
+                height = fmt_dict.get("height")
+                ext = PurePosixPath(urlparse(fmt_url).path).suffix.lower().lstrip(".") or "mp4"
+                is_hls_fmt = "hls" in str(fmt_id).lower() or ext == "m3u8"
+                raw_formats.append(
+                    {
+                        "format_id": str(fmt_id),
+                        "ext": "mp4" if is_hls_fmt else ext,
+                        "height": int(height) if height else None,
+                        "resolution": f"{width}x{height}" if width and height else None,
+                        "vcodec": "h264",
+                        "acodec": "aac",
+                        "protocol": "m3u8_native" if is_hls_fmt else "https",
+                        "url": fmt_url,
+                    }
+                )
+                if not is_hls_fmt and ext == "mp4":
+                    area = int(width or 0) * int(height or 0)
+                    if area >= best_mp4_area:
+                        best_mp4_area = area
+                        best_direct_mp4 = fmt_url
+
+            formats = _deduplicate_formats(raw_formats)
+            if formats:
+                only_hls = all(f.kind == "hls" for f in formats)
+                return (
+                    ProbeResponse(
+                        source_type="hls" if only_hls else "single",
+                        url=canonical_url,
+                        webpage_url=canonical_url,
+                        direct_url=best_direct_mp4,
+                        extractor="Pinterest",
+                        title=title,
+                        uploader=uploader,
+                        duration_seconds=duration_sec,
+                        thumbnail_url=thumb_url,
+                        image_info=None,
+                        is_live=False,
+                        has_subtitles=False,
+                        formats=formats,
+                        entries=[],
+                        suggested_metadata=SuggestedMetadata(
+                            title=title,
+                            artist=uploader,
+                            album="Pinterest",
+                            year=str(datetime.now(timezone.utc).year),
+                            genre="Video",
+                        ),
+                    ),
+                    canonical_url,
+                )
+
+        if thumb_url:
+            image_res = _probe_image_in_memory(
+                thumb_url,
+                thumb_url,
+                "",
+                settings,
+                proxy=selected_proxy,
+            )
+            if image_res is not None:
+                image_res.webpage_url = canonical_url
+                image_res.extractor = "Pinterest"
+                image_res.title = title
+                image_res.uploader = uploader
+                image_res.direct_url = thumb_url
+                image_res.suggested_metadata = SuggestedMetadata(
+                    title=title,
+                    artist=uploader,
+                    album="Pinterest",
+                    year=str(datetime.now(timezone.utc).year),
+                    genre="Image",
+                )
+                return image_res, canonical_url
+
+    # HTML meta-tag fallback for public Pinterest pins when API JSON is unavailable
+    try:
+        _final, html_status, _hdrs, raw_html = fetch_safe_bytes_sync(
+            canonical_url,
+            max_bytes=2 * 1024 * 1024,
+            timeout=10.0,
+            proxy=selected_proxy,
+            headers={"User-Agent": _BROWSER_UA, "Accept": "text/html,application/xhtml+xml"},
+        )
+        if html_status == 200 and raw_html:
+            html_text = raw_html.decode("utf-8", errors="ignore")
+
+            def _meta_content(prop: str) -> str | None:
+                m = re.search(
+                    rf'<meta[^>]+(?:property|name)=["\']{re.escape(prop)}["\'][^>]+content=["\']([^"\']+)["\']',
+                    html_text,
+                    re.IGNORECASE,
+                )
+                if not m:
+                    m = re.search(
+                        rf'<meta[^>]+content=["\']([^"\']+)["\'][^>]+(?:property|name)=["\']{re.escape(prop)}["\']',
+                        html_text,
+                        re.IGNORECASE,
+                    )
+                return m.group(1).strip() if m else None
+
+            og_title = _meta_content("og:title") or _meta_content("twitter:title") or f"Pinterest Pin {pin_id}"
+            og_video = _meta_content("og:video:url") or _meta_content("og:video:secure_url") or _meta_content("og:video")
+            og_image = _meta_content("og:image") or _meta_content("twitter:image:src")
+
+            if og_video and og_video.startswith(("http://", "https://")):
+                safe_vid = validate_external_url(og_video)
+                direct_vid = _probe_direct_via_ffprobe(safe_vid, "", None, settings, proxy=selected_proxy)
+                if direct_vid is not None:
+                    direct_vid.webpage_url = canonical_url
+                    direct_vid.extractor = "Pinterest"
+                    direct_vid.title = og_title[:120]
+                    direct_vid.uploader = "Pinterest"
+                    if og_image and og_image.startswith(("http://", "https://")):
+                        try:
+                            direct_vid.thumbnail_url = validate_external_url(og_image)
+                        except UnsafeURLError:
+                            pass
+                    return direct_vid, canonical_url
+
+            if og_image and og_image.startswith(("http://", "https://")):
+                safe_img = validate_external_url(og_image)
+                # Upgrade standard Pinterest thumbnail size path (/236x/, /474x/, /736x/) to /originals/ when available
+                upgraded = re.sub(r"/(?:236x|474x|564x|736x)/", "/originals/", safe_img)
+                if upgraded != safe_img:
+                    try:
+                        _u, up_status, _uh, _ub = _inspect_url_headers(upgraded, settings, proxy=selected_proxy)
+                        if up_status == 200:
+                            safe_img = upgraded
+                    except Exception:
+                        pass
+                image_res = _probe_image_in_memory(safe_img, safe_img, "", settings, proxy=selected_proxy)
+                if image_res is not None:
+                    image_res.webpage_url = canonical_url
+                    image_res.extractor = "Pinterest"
+                    image_res.title = og_title[:120]
+                    image_res.uploader = "Pinterest"
+                    image_res.direct_url = safe_img
+                    image_res.suggested_metadata.title = og_title[:120]
+                    image_res.suggested_metadata.artist = "Pinterest"
+                    image_res.suggested_metadata.album = "Pinterest"
+                    return image_res, canonical_url
+    except UnsafeURLError:
+        raise
+    except Exception:
+        pass
+
+    return None, canonical_url
+
+
 def _sync_probe(
     url: str,
     include_playlist: bool,
@@ -684,6 +1074,7 @@ def _sync_probe(
     ydl_logger: SanitizedYtdlpLogger | None = None,
 ) -> ProbeResponse:
     selected_proxy = settings.pick_upstream_proxy()
+    probe_url = url
 
     # 1. Inspect URL headers safely (resolves redirects with SSRF validation on every hop)
     if not cookies_txt:
@@ -706,6 +1097,17 @@ def _sync_probe(
             )
             if direct_res is not None:
                 return direct_res
+
+        # 1c. Dedicated Pinterest video & HD image pin support (including pin.it short links)
+        if _is_pinterest_host(url) or _is_pinterest_host(final_url):
+            pin_res, canonical_pin_url = _probe_pinterest_pin(
+                final_url if _is_pinterest_host(final_url) else url,
+                settings,
+                proxy=selected_proxy,
+            )
+            if pin_res is not None:
+                return pin_res
+            probe_url = canonical_pin_url
 
     # 2. Fallback to yt-dlp for supported public webpage video / social / Reel links
     active_logger = ydl_logger or SanitizedYtdlpLogger(
@@ -737,7 +1139,7 @@ def _sync_probe(
             if cookie_path is not None:
                 opts["cookiefile"] = str(cookie_path)
             with yt_dlp.YoutubeDL(opts) as ydl:
-                return ydl.extract_info(url, download=False)
+                return ydl.extract_info(probe_url, download=False)
 
     try:
         try:

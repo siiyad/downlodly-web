@@ -1,22 +1,48 @@
 import { NextRequest, NextResponse } from "next/server";
 
+export type BackendTarget = "p" | "f";
+
 const JOB_ID_RE = /^[a-f0-9]{12,32}$/;
 const RETRYABLE_STATUSES = new Set([502, 503, 504]);
+const FAILOVER_STATUSES = new Set([502, 503, 504, 520, 521, 522, 523, 524, 530]);
+const PRIMARY_CONNECT_TIMEOUT_MS = 3500;
 
 export function getSharedSecretHeader(): string | null {
   const val = process.env.DOWNLODLY_SHARED_SECRET?.trim();
   return val || null;
 }
 
-export function getBackendBaseUrl(): string {
+export function getPrimaryBackendUrl(): string {
   const raw = process.env.DOWNLODLY_API_URL?.trim();
   if (raw) {
     return raw.replace(/\/+$/, "");
+  }
+  const fallback = process.env.DOWNLODLY_FALLBACK_API_URL?.trim();
+  if (fallback) {
+    return fallback.replace(/\/+$/, "");
   }
   if (process.env.NODE_ENV !== "production") {
     return "http://127.0.0.1:8000";
   }
   throw new Error("Media backend URL is not configured.");
+}
+
+export function getFallbackBackendUrl(): string | null {
+  const rawFallback = process.env.DOWNLODLY_FALLBACK_API_URL?.trim();
+  if (!rawFallback) return null;
+  const normalizedFallback = rawFallback.replace(/\/+$/, "");
+  const primary = getPrimaryBackendUrl();
+  if (normalizedFallback.toLowerCase() === primary.toLowerCase()) {
+    return null;
+  }
+  return normalizedFallback;
+}
+
+export function getBackendBaseUrl(target: BackendTarget = "p"): string {
+  if (target === "f") {
+    return getFallbackBackendUrl() ?? getPrimaryBackendUrl();
+  }
+  return getPrimaryBackendUrl();
 }
 
 export function isValidJobId(jobId: string): boolean {
@@ -27,17 +53,58 @@ export function jobCookieName(jobId: string): string {
   return `dl_jt_${jobId}`;
 }
 
+export function jobBackendCookieName(jobId: string): string {
+  return `dl_jb_${jobId}`;
+}
+
+export function wrapJobTokenWithTarget(
+  rawToken: string,
+  target: BackendTarget,
+): string {
+  const clean = rawToken.trim();
+  if (clean.startsWith("p.") || clean.startsWith("f.")) {
+    return clean;
+  }
+  return `${target}.${clean}`;
+}
+
+export function unwrapJobAuth(
+  rawValue: string | null | undefined,
+  fallbackTarget?: string | null,
+): { token: string; target: BackendTarget } | null {
+  const clean = rawValue?.trim();
+  if (!clean) return null;
+  if (clean.startsWith("p.") && clean.length > 2) {
+    return { target: "p", token: clean.slice(2) };
+  }
+  if (clean.startsWith("f.") && clean.length > 2) {
+    return { target: "f", token: clean.slice(2) };
+  }
+  return {
+    target: fallbackTarget === "f" ? "f" : "p",
+    token: clean,
+  };
+}
+
+export function readJobAuthFromRequest(
+  request: NextRequest,
+  jobId: string,
+): { token: string; target: BackendTarget } | null {
+  const backendHint = request.cookies.get(jobBackendCookieName(jobId))?.value?.trim();
+  const cookieVal = request.cookies.get(jobCookieName(jobId))?.value?.trim();
+  if (cookieVal) return unwrapJobAuth(cookieVal, backendHint);
+  const headerVal = request.headers.get("x-job-token")?.trim();
+  if (headerVal) return unwrapJobAuth(headerVal, backendHint);
+  const queryVal = request.nextUrl.searchParams.get("token")?.trim();
+  if (queryVal) return unwrapJobAuth(queryVal, backendHint);
+  return null;
+}
+
 export function readJobTokenFromRequest(
   request: NextRequest,
   jobId: string,
 ): string | null {
-  const cookieVal = request.cookies.get(jobCookieName(jobId))?.value?.trim();
-  if (cookieVal) return cookieVal;
-  const headerVal = request.headers.get("x-job-token")?.trim();
-  if (headerVal) return headerVal;
-  const queryVal = request.nextUrl.searchParams.get("token")?.trim();
-  if (queryVal) return queryVal;
-  return null;
+  return readJobAuthFromRequest(request, jobId)?.token ?? null;
 }
 
 export function buildStreamingProxyHeaders(
@@ -89,6 +156,52 @@ export function isHttpsRequest(request: NextRequest): boolean {
   return request.nextUrl.protocol === "https:";
 }
 
+async function fetchWithTimeout(
+  url: string,
+  options: RequestInit & {
+    timeoutMs: number;
+    externalSignal?: AbortSignal;
+  },
+): Promise<Response> {
+  const { timeoutMs, externalSignal, ...fetchInit } = options;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) controller.abort();
+    else externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+  }
+  try {
+    const mergedHeaders = new Headers(fetchInit.headers);
+    const sharedSecret = getSharedSecretHeader();
+    if (sharedSecret && !mergedHeaders.has("X-Downlodly-Key")) {
+      mergedHeaders.set("X-Downlodly-Key", sharedSecret);
+    }
+    return await fetch(url, {
+      ...fetchInit,
+      headers: mergedHeaders,
+      signal: controller.signal,
+    });
+  } finally {
+    clearTimeout(timer);
+    if (externalSignal) {
+      externalSignal.removeEventListener("abort", onExternalAbort);
+    }
+  }
+}
+
+function isApplicationJsonTimeout(res: Response): boolean {
+  return (
+    res.status === 504 &&
+    (res.headers.get("content-type") || "").toLowerCase().includes("application/json")
+  );
+}
+
+function shouldFailoverResponse(res: Response): boolean {
+  if (isApplicationJsonTimeout(res)) return false;
+  return FAILOVER_STATUSES.has(res.status);
+}
+
 export async function fetchBackendWithColdStartRetry(
   url: string,
   options: RequestInit & {
@@ -104,39 +217,17 @@ export async function fetchBackendWithColdStartRetry(
     ...fetchInit
   } = options;
 
-  const attempt = async (ms: number): Promise<Response> => {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), ms);
-    const onExternalAbort = () => controller.abort();
-    if (externalSignal) {
-      if (externalSignal.aborted) controller.abort();
-      else externalSignal.addEventListener("abort", onExternalAbort, { once: true });
-    }
-    try {
-      const mergedHeaders = new Headers(fetchInit.headers);
-      const sharedSecret = getSharedSecretHeader();
-      if (sharedSecret && !mergedHeaders.has("X-Downlodly-Key")) {
-        mergedHeaders.set("X-Downlodly-Key", sharedSecret);
-      }
-      return await fetch(url, {
-        ...fetchInit,
-        headers: mergedHeaders,
-        signal: controller.signal,
-      });
-    } finally {
-      clearTimeout(timer);
-      if (externalSignal) {
-        externalSignal.removeEventListener("abort", onExternalAbort);
-      }
-    }
-  };
-
   try {
-    const first = await attempt(timeoutMs);
-    const isJsonTimeout =
-      first.status === 504 &&
-      (first.headers.get("content-type") || "").toLowerCase().includes("application/json");
-    if (!RETRYABLE_STATUSES.has(first.status) || isJsonTimeout || externalSignal?.aborted) {
+    const first = await fetchWithTimeout(url, {
+      ...fetchInit,
+      timeoutMs,
+      externalSignal,
+    });
+    if (
+      !RETRYABLE_STATUSES.has(first.status) ||
+      isApplicationJsonTimeout(first) ||
+      externalSignal?.aborted
+    ) {
       return first;
     }
     await first.body?.cancel().catch(() => undefined);
@@ -150,7 +241,109 @@ export async function fetchBackendWithColdStartRetry(
   if (externalSignal?.aborted) {
     throw new DOMException("Aborted", "AbortError");
   }
-  return await attempt(Math.max(timeoutMs, 30000));
+  return await fetchWithTimeout(url, {
+    ...fetchInit,
+    timeoutMs: Math.max(timeoutMs, 30000),
+    externalSignal,
+  });
+}
+
+async function probePrimaryReachable(
+  primaryBaseUrl: string,
+  connectTimeoutMs: number,
+  externalSignal?: AbortSignal,
+): Promise<boolean> {
+  try {
+    const res = await fetchWithTimeout(`${primaryBaseUrl}/api/health`, {
+      method: "GET",
+      cache: "no-store",
+      timeoutMs: connectTimeoutMs,
+      externalSignal,
+    });
+    await res.body?.cancel().catch(() => undefined);
+    return res.ok;
+  } catch (err) {
+    if (externalSignal?.aborted) {
+      throw err;
+    }
+    return false;
+  }
+}
+
+export async function fetchBackendWithFailover(
+  path: string,
+  options: RequestInit & {
+    timeoutMs?: number;
+    retryDelayMs?: number;
+    connectTimeoutMs?: number;
+    externalSignal?: AbortSignal;
+  } = {},
+): Promise<{ response: Response; target: BackendTarget }> {
+  const {
+    timeoutMs = 25000,
+    retryDelayMs = 2000,
+    connectTimeoutMs = PRIMARY_CONNECT_TIMEOUT_MS,
+    externalSignal,
+    ...fetchInit
+  } = options;
+
+  const primaryBase = getPrimaryBackendUrl();
+  const fallbackBase = getFallbackBackendUrl();
+  const normalizedPath = path.startsWith("/") ? path : `/${path}`;
+
+  if (!fallbackBase) {
+    const response = await fetchBackendWithColdStartRetry(
+      `${primaryBase}${normalizedPath}`,
+      { timeoutMs, retryDelayMs, externalSignal, ...fetchInit },
+    );
+    return { response, target: "p" };
+  }
+
+  // When a fallback backend exists, probe Primary quickly (3.5s) before sending heavy requests,
+  // or send /api/health directly with the 3.5s connect timeout.
+  let primaryAlive = true;
+  if (normalizedPath !== "/api/health") {
+    primaryAlive = await probePrimaryReachable(
+      primaryBase,
+      connectTimeoutMs,
+      externalSignal,
+    );
+  }
+
+  if (primaryAlive) {
+    try {
+      const primaryTimeout =
+        normalizedPath === "/api/health" ? connectTimeoutMs : timeoutMs;
+      const primaryRes = await fetchWithTimeout(
+        `${primaryBase}${normalizedPath}`,
+        {
+          ...fetchInit,
+          timeoutMs: primaryTimeout,
+          externalSignal,
+        },
+      );
+      if (!shouldFailoverResponse(primaryRes)) {
+        return { response: primaryRes, target: "p" };
+      }
+      await primaryRes.body?.cancel().catch(() => undefined);
+    } catch (err) {
+      if (externalSignal?.aborted) {
+        throw err;
+      }
+    }
+  }
+
+  // Automatic silent failover to always-on fallback backend (e.g., Render)
+  const fallbackRes = await fetchBackendWithColdStartRetry(
+    `${fallbackBase}${normalizedPath}`,
+    {
+      timeoutMs,
+      retryDelayMs,
+      externalSignal,
+      ...fetchInit,
+    },
+  );
+  return { response: fallbackRes, target: "f" };
 }
 
 export function cleanErrorJson(
