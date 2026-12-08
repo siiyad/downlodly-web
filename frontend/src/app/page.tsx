@@ -2,7 +2,8 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { HistoryDrawer } from "@/components/HistoryDrawer";
-import { StreamIntake } from "@/components/StreamIntake";
+import { LocalFileWorkbench } from "@/components/LocalFileWorkbench";
+import { StreamIntake, type IntakeMode } from "@/components/StreamIntake";
 import { StreamWorkbench } from "@/components/StreamWorkbench";
 import { TopBar } from "@/components/TopBar";
 import {
@@ -35,6 +36,8 @@ import type {
 export default function HomePage() {
   const [historyOpen, setHistoryOpen] = useState(false);
   const [historyItems, setHistoryItems] = useState<JobRecord[]>([]);
+  const [intakeMode, setIntakeMode] = useState<IntakeMode>("link");
+  const [localFile, setLocalFile] = useState<File | null>(null);
 
   const [urlInput, setUrlInput] = useState("");
   const [isProbing, setIsProbing] = useState(false);
@@ -404,9 +407,13 @@ export default function HomePage() {
     setProbeError(null);
     setSubmitError(null);
     setUrlInput("");
+    setLocalFile(null);
   }
 
-  const hasWorkspace = Boolean(probeData || isProbing || activeJob || directStream);
+  const hasWorkspace =
+    intakeMode === "link"
+      ? Boolean(probeData || isProbing || activeJob || directStream)
+      : Boolean(localFile);
 
   return (
     <div id="top" className="min-h-dvh flex flex-col bg-white text-[#0f172a]">
@@ -423,6 +430,8 @@ export default function HomePage() {
       >
         <div className="w-full max-w-2xl space-y-6">
           <StreamIntake
+            mode={intakeMode}
+            onChangeMode={setIntakeMode}
             url={urlInput}
             onChangeUrl={setUrlInput}
             onInspect={handleInspect}
@@ -432,31 +441,41 @@ export default function HomePage() {
             onClearError={() => setProbeError(null)}
           />
 
-          <StreamWorkbench
-            key={probeData?.url ?? "empty"}
-            probe={probeData}
-            activeJob={activeJob}
-            jobDeliveryStatus={jobDeliveryStatus}
-            jobDeliveryMessage={jobDeliveryMessage}
-            directStream={directStream}
-            isProbing={isProbing}
-            isWakingEngine={isWakingEngine}
-            isSubmitting={isSubmitting}
-            submitError={submitError}
-            onStartTransfer={handleStartTransfer}
-            onStartStreamDownload={handleStartStreamDownload}
-            onDownloadJobNow={deliverOneTimeJob}
-            onCancelDirectStream={abortDirectStream}
-            onCancelJob={handleCancelJob}
-            onResetJobView={() => {
-              stopSubscription();
-              abortDirectStream();
-              setActiveJob(null);
-              setDirectStream(null);
-              setJobDeliveryStatus("idle");
-              setJobDeliveryMessage(null);
-            }}
-          />
+          {intakeMode === "link" ? (
+            <StreamWorkbench
+              key={probeData?.url ?? "empty"}
+              probe={probeData}
+              activeJob={activeJob}
+              jobDeliveryStatus={jobDeliveryStatus}
+              jobDeliveryMessage={jobDeliveryMessage}
+              directStream={directStream}
+              isProbing={isProbing}
+              isWakingEngine={isWakingEngine}
+              isSubmitting={isSubmitting}
+              submitError={submitError}
+              onStartTransfer={handleStartTransfer}
+              onStartStreamDownload={handleStartStreamDownload}
+              onDownloadJobNow={deliverOneTimeJob}
+              onCancelDirectStream={abortDirectStream}
+              onCancelJob={handleCancelJob}
+              onResetJobView={() => {
+                stopSubscription();
+                abortDirectStream();
+                setActiveJob(null);
+                setDirectStream(null);
+                setJobDeliveryStatus("idle");
+                setJobDeliveryMessage(null);
+              }}
+            />
+          ) : (
+            <LocalFileWorkbench
+              selectedFile={localFile}
+              onSelectFile={setLocalFile}
+              onRecordHistory={(entry) =>
+                setHistoryItems(upsertLocalHistory(entry))
+              }
+            />
+          )}
         </div>
       </main>
 

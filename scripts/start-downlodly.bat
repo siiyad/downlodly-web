@@ -51,8 +51,12 @@ if not exist "%VENV_PYTHON%" (
     )
 )
 
-if not exist "%FRONTEND_DIR%\node_modules\next\dist\bin\next" (
-    echo Installing frontend packages ^(first run^)...
+set "NEEDS_FRONTEND_INSTALL=0"
+if not exist "%FRONTEND_DIR%\node_modules\next\dist\bin\next" set "NEEDS_FRONTEND_INSTALL=1"
+if not exist "%FRONTEND_DIR%\node_modules\@ffmpeg\ffmpeg\package.json" set "NEEDS_FRONTEND_INSTALL=1"
+
+if "!NEEDS_FRONTEND_INSTALL!"=="1" (
+    echo Installing frontend packages...
     pushd "%FRONTEND_DIR%" >nul
     call npm.cmd install --no-audit --no-fund
     set "NPM_ERR=!ERRORLEVEL!"
@@ -62,6 +66,13 @@ if not exist "%FRONTEND_DIR%\node_modules\next\dist\bin\next" (
         pause
         exit /b 1
     )
+    if exist "%FRONTEND_DIR%\.next\BUILD_ID" del /q "%FRONTEND_DIR%\.next\BUILD_ID" >nul 2>&1
+)
+
+if not exist "%FRONTEND_DIR%\public\media-engine\core.wasm" (
+    pushd "%FRONTEND_DIR%" >nul
+    call node scripts\sync-media-core.mjs
+    popd >nul
 )
 
 if not exist "%FRONTEND_DIR%\.next\BUILD_ID" (

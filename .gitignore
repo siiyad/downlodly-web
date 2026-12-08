@@ -4,6 +4,7 @@ node_modules/
 .vercel/
 out/
 dist/
+frontend/public/media-engine/
 
 # Python environments & caches
 .venv/
