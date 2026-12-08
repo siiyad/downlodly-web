@@ -1187,3 +1187,35 @@ def test_probe_timeout_returns_structured_504_instead_of_500(tmp_path: Path) -> 
             res = client.post("/api/probe", json={"url": "https://example.com/slow"})
             assert res.status_code == 504
             assert res.json()["error"]["code"] == "UPSTREAM_TIMEOUT"
+
+
+def test_trailing_tarpit_timeout_after_403_maps_to_cloud_host_restricted(tmp_path: Path) -> None:
+    """If yt-dlp logs HTTP 403/429 and then hits a tarpit Read timed out, classify as 422 CLOUD_HOST_RESTRICTED."""
+    import yt_dlp
+
+    settings = Settings(data_dir=tmp_path)
+    app = create_app(settings)
+
+    class TarpitYDL:
+        def __init__(self, opts):
+            self.opts = opts
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def extract_info(self, _url, download=False):
+            self.opts["logger"].warning("[youtube] 4VNNx1vhf5s: Unable to download API page: HTTP Error 403: Forbidden")
+            raise yt_dlp.utils.DownloadError("Read timed out. (read timeout=12.0)")
+
+    with TestClient(app) as client:
+        with (
+            patch("app.security.socket.getaddrinfo", return_value=[(2, 1, 6, "", ("93.184.216.34", 443))]),
+            patch("app.prober.fetch_safe_head_sync", side_effect=RuntimeError("skip")),
+            patch("app.prober.yt_dlp.YoutubeDL", TarpitYDL),
+        ):
+            res = client.post("/api/probe", json={"url": "https://youtu.be/4VNNx1vhf5s"})
+            assert res.status_code == 422
+            assert res.json()["error"]["code"] == "CLOUD_HOST_RESTRICTED"

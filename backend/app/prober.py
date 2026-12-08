@@ -33,6 +33,7 @@ from app.security import (
     validate_external_url,
 )
 from app.ytdlp_helpers import (
+    SanitizedYtdlpLogger,
     build_base_ydl_opts,
     should_retry_with_fallback_clients,
 )
@@ -674,6 +675,7 @@ def _sync_probe(
     include_playlist: bool,
     settings: Settings,
     cookies_txt: str | None = None,
+    ydl_logger: SanitizedYtdlpLogger | None = None,
 ) -> ProbeResponse:
     # 1. Inspect URL headers safely (resolves redirects with SSRF validation on every hop)
     if not cookies_txt:
@@ -692,11 +694,12 @@ def _sync_probe(
                 return direct_res
 
     # 2. Fallback to yt-dlp for supported public webpage video / social / Reel links
+    active_logger = ydl_logger or SanitizedYtdlpLogger(settings.clean_upstream_proxy)
     shared_ydl_opts: dict[str, Any] = {
         "skip_download": True,
         "extract_flat": "in_playlist" if include_playlist else False,
         "noplaylist": not include_playlist,
-        "socket_timeout": 8,
+        "socket_timeout": 12,
         "retries": 0,
         "extractor_retries": 0,
         "playlistend": settings.max_playlist_items,
@@ -705,7 +708,11 @@ def _sync_probe(
 
     def _run_extract(fallback_clients: bool) -> Any:
         opts = {
-            **build_base_ydl_opts(settings, fallback_clients=fallback_clients),
+            **build_base_ydl_opts(
+                settings,
+                fallback_clients=fallback_clients,
+                logger=active_logger,
+            ),
             **shared_ydl_opts,
         }
         with temporary_cookies_file(cookies_txt) as cookie_path:
@@ -727,6 +734,8 @@ def _sync_probe(
             info = _run_extract(fallback_clients=True)
     except yt_dlp.utils.DownloadError as exc:
         classified = classify_media_error(exc, context="inspect")
+        if classified.code == "UPSTREAM_TIMEOUT" and active_logger.saw_cloud_block:
+            classified = classify_media_error("failed to extract any player response", context="inspect")
         raise ProbeError.from_classified(classified) from exc
     except ValueError as exc:
         raise ProbeError(
@@ -827,12 +836,25 @@ async def probe_media_url(
 ) -> ProbeResponse:
     """Validate URL for SSRF safety and probe media metadata asynchronously."""
     safe_url = validate_external_url(url)
+    ydl_logger = SanitizedYtdlpLogger(settings.clean_upstream_proxy)
     try:
         return await asyncio.wait_for(
-            asyncio.to_thread(_sync_probe, safe_url, include_playlist, settings, cookies_txt),
+            asyncio.to_thread(
+                _sync_probe,
+                safe_url,
+                include_playlist,
+                settings,
+                cookies_txt,
+                ydl_logger,
+            ),
             timeout=settings.probe_timeout_seconds,
         )
     except (asyncio.TimeoutError, TimeoutError) as exc:
+        raw_reason = (
+            "failed to extract any player response"
+            if ydl_logger.saw_cloud_block
+            else "timed out"
+        )
         raise ProbeError.from_classified(
-            classify_media_error("timed out", context="inspect")
+            classify_media_error(raw_reason, context="inspect")
         ) from exc

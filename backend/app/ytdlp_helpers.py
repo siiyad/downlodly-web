@@ -14,18 +14,35 @@ _PLAYER_FALLBACK_MARKERS = (
     "unable to extract initial player response",
 )
 
+_CLOUD_BLOCK_LOG_MARKERS = (
+    "http error 403",
+    "403 forbidden",
+    "http error 429",
+    "too many requests",
+    "confirm you're not a bot",
+    "confirm you\u2019re not a bot",
+    "sign in to confirm",
+    *_PLAYER_FALLBACK_MARKERS,
+)
+
 
 class SanitizedYtdlpLogger:
     """Forward sanitized yt-dlp warnings/errors strictly to server stdout logs."""
 
     def __init__(self, proxy_url: str | None = None) -> None:
         self._proxy_url = proxy_url
+        self.saw_cloud_block = False
 
     def _scrub(self, msg: str) -> str:
         text = str(msg or "").strip()
         if self._proxy_url:
             text = text.replace(self._proxy_url, "[redacted-proxy]")
         return _CREDENTIAL_URL_RE.sub(r"\1://[redacted]@", text)
+
+    def _track_markers(self, text: str) -> None:
+        lowered = text.lower()
+        if any(marker in lowered for marker in _CLOUD_BLOCK_LOG_MARKERS):
+            self.saw_cloud_block = True
 
     def debug(self, msg: str) -> None:
         text = self._scrub(msg)
@@ -35,11 +52,13 @@ class SanitizedYtdlpLogger:
     def warning(self, msg: str) -> None:
         text = self._scrub(msg)
         if text:
+            self._track_markers(text)
             print(f"[yt-dlp WARN] {text}", flush=True)
 
     def error(self, msg: str) -> None:
         text = self._scrub(msg)
         if text:
+            self._track_markers(text)
             print(f"[yt-dlp ERROR] {text}", flush=True)
 
 
