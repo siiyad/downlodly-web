@@ -1,11 +1,19 @@
 "use client";
 
+import dynamic from "next/dynamic";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { HistoryDrawer } from "@/components/HistoryDrawer";
-import { LocalFileWorkbench } from "@/components/LocalFileWorkbench";
 import { StreamIntake, type IntakeMode } from "@/components/StreamIntake";
 import { StreamWorkbench } from "@/components/StreamWorkbench";
 import { TopBar } from "@/components/TopBar";
+
+const LocalFileWorkbench = dynamic(
+  () =>
+    import("@/components/LocalFileWorkbench").then(
+      (mod) => mod.LocalFileWorkbench,
+    ),
+  { ssr: false },
+);
 import {
   ApiClientError,
   cancelJob,
