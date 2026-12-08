@@ -43,6 +43,10 @@ from app.security import (
     validate_external_url,
 )
 from app.tagger import embed_media_metadata, format_ffmpeg_time, parse_timestamp_seconds
+from app.ytdlp_helpers import (
+    build_base_ydl_opts,
+    should_retry_with_fallback_clients,
+)
 
 
 class JobCancelledError(Exception):
@@ -736,9 +740,7 @@ class JobManager:
                     self._emit_from_thread(job)
 
             has_clip = clip_start is not None or clip_end is not None
-            ydl_opts: dict[str, Any] = {
-                "quiet": True,
-                "no_warnings": True,
+            shared_ydl_opts: dict[str, Any] = {
                 "format": format_selector,
                 "outtmpl": str(item_stage_dir / "source.%(ext)s"),
                 "noplaylist": True,
@@ -752,22 +754,38 @@ class JobManager:
                 "writeautomaticsub": req.embed_subtitles,
                 "subtitleslangs": ["en"],
             }
-            if self.settings.clean_upstream_proxy:
-                ydl_opts["proxy"] = self.settings.clean_upstream_proxy
             if has_clip:
                 start_sec = clip_start or 0.0
                 end_sec = clip_end if clip_end is not None else float("inf")
-                ydl_opts["download_ranges"] = yt_dlp.utils.download_range_func(
+                shared_ydl_opts["download_ranges"] = yt_dlp.utils.download_range_func(
                     None, [(start_sec, end_sec)]
                 )
-                ydl_opts["force_keyframes_at_cuts"] = False
+                shared_ydl_opts["force_keyframes_at_cuts"] = False
 
-            try:
+            def _run_download(fallback_clients: bool) -> Any:
+                opts = {
+                    **build_base_ydl_opts(self.settings, fallback_clients=fallback_clients),
+                    **shared_ydl_opts,
+                }
                 with temporary_cookies_file(cookies_txt) as cookie_path:
                     if cookie_path is not None:
-                        ydl_opts["cookiefile"] = str(cookie_path)
-                    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                        info = ydl.extract_info(item.url, download=True)
+                        opts["cookiefile"] = str(cookie_path)
+                    with yt_dlp.YoutubeDL(opts) as ydl:
+                        return ydl.extract_info(item.url, download=True)
+
+            try:
+                try:
+                    info = _run_download(fallback_clients=False)
+                except _CancellationHookError:
+                    raise
+                except yt_dlp.utils.DownloadError as first_exc:
+                    if not should_retry_with_fallback_clients(first_exc):
+                        raise
+                    print(
+                        "[yt-dlp INFO] Retrying download with fallback YouTube player clients (mweb,tv,web_safari).",
+                        flush=True,
+                    )
+                    info = _run_download(fallback_clients=True)
             except _CancellationHookError as exc:
                 raise JobCancelledError() from exc
             except yt_dlp.utils.DownloadError as exc:

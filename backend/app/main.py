@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import asynccontextmanager
+import logging
 
 import httpx
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
@@ -62,12 +63,39 @@ def _extract_job_token(request: Request, token: str | None) -> str | None:
     return None
 
 
+class _HealthCheckAccessFilter(logging.Filter):
+    """Suppress routine 200 OK health-check access logs while keeping all other requests and errors."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        args = record.args
+        if isinstance(args, tuple) and len(args) >= 5:
+            method = str(args[1]).upper()
+            path = str(args[2]).split("?", 1)[0]
+            status = str(args[4])
+            if method == "GET" and path in ("/api/health", "/health") and status == "200":
+                return False
+        message = record.getMessage()
+        if '"GET /api/health ' in message and '" 200' in message:
+            return False
+        if '"GET /health ' in message and '" 200' in message:
+            return False
+        return True
+
+
+def _install_health_access_log_filter() -> None:
+    access_logger = logging.getLogger("uvicorn.access")
+    if not any(isinstance(f, _HealthCheckAccessFilter) for f in access_logger.filters):
+        access_logger.addFilter(_HealthCheckAccessFilter())
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
+    _install_health_access_log_filter()
     cfg = settings or get_settings()
     manager = JobManager(cfg)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
+        _install_health_access_log_filter()
         manager.attach_loop(asyncio.get_running_loop())
 
         async def _reaper() -> None:

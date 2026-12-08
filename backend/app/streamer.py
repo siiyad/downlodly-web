@@ -27,6 +27,10 @@ from app.security import (
     sanitize_segment,
     validate_external_url,
 )
+from app.ytdlp_helpers import (
+    build_base_ydl_opts,
+    should_retry_with_fallback_clients,
+)
 
 _MAX_IMAGE_BYTES = 25 * 1024 * 1024
 
@@ -321,9 +325,7 @@ def _resolve_stream_target_sync(
     else:
         fmt_sel = "best"
 
-    ydl_opts: dict[str, Any] = {
-        "quiet": True,
-        "no_warnings": True,
+    shared_ydl_opts: dict[str, Any] = {
         "skip_download": True,
         "noplaylist": True,
         "format": fmt_sel,
@@ -331,12 +333,22 @@ def _resolve_stream_target_sync(
         "retries": 1,
         "extractor_retries": 0,
     }
-    if settings.clean_upstream_proxy:
-        ydl_opts["proxy"] = settings.clean_upstream_proxy
+
+    def _run_resolve(fallback_clients: bool) -> Any:
+        opts = {
+            **build_base_ydl_opts(settings, fallback_clients=fallback_clients),
+            **shared_ydl_opts,
+        }
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            return ydl.extract_info(safe_url, download=False)
 
     try:
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            info = ydl.extract_info(safe_url, download=False)
+        try:
+            info = _run_resolve(fallback_clients=False)
+        except yt_dlp.utils.DownloadError as first_exc:
+            if not should_retry_with_fallback_clients(first_exc):
+                raise
+            info = _run_resolve(fallback_clients=True)
     except yt_dlp.utils.DownloadError as exc:
         raise ProbeError.from_classified(classify_media_error(exc, context="download")) from exc
 

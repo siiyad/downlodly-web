@@ -26,6 +26,8 @@ def classify_media_error(raw_error: Exception | str, context: str = "inspect") -
 
     # 1. Cloud datacenter IP block / bot-check / login wall (e.g. YouTube, Instagram)
     cloud_block_markers = (
+        "failed to extract any player response",
+        "unable to extract initial player response",
         "confirm you're not a bot",
         "confirm you\u2019re not a bot",
         "confirm you are not a bot",
@@ -59,7 +61,7 @@ def classify_media_error(raw_error: Exception | str, context: str = "inspect") -
                 "Your link is valid, and nothing was downloaded."
             ),
             hint="Open direct links (.m3u8, .mp4, audio, images) work online, while login-walled links require local access.",
-            status_code=429,
+            status_code=422,
         )
 
     # 2. DRM / encrypted licensing

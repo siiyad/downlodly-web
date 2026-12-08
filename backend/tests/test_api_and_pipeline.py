@@ -460,7 +460,7 @@ def test_structured_cloud_ip_bot_check_without_stderr_leakage(tmp_path: Path) ->
             patch("app.prober.yt_dlp.YoutubeDL", BotCheckedYDL),
         ):
             res = client.post("/api/probe", json={"url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ"})
-            assert res.status_code == 429
+            assert res.status_code == 422
             body = res.json()["error"]
             assert body["code"] == "CLOUD_HOST_RESTRICTED"
             assert body["title"] == "Platform requires sign-in or blocks cloud servers"
@@ -733,10 +733,13 @@ def test_cloud_host_restricted_classification_and_proxy_setting(tmp_path: Path) 
     for raw in (
         "HTTP Error 403: Forbidden",
         "ERROR: Sign in to confirm you're not a bot",
+        "ERROR: [youtube] 4VNNx1vhf5s: Failed to extract any player response",
+        "ERROR: unable to extract initial player response",
         "HTTP Error 429: Too Many Requests",
     ):
         classified = classify_media_error(raw)
         assert classified.code == "CLOUD_HOST_RESTRICTED"
+        assert classified.status_code == 422
         assert classified.title == "Platform requires sign-in or blocks cloud servers"
         assert "login-walled links require local access" in (classified.hint or "")
 
@@ -1050,3 +1053,107 @@ def test_ssrf_redirect_to_localhost_blocked_on_image_probe_and_stream_download(t
         )
         assert stream_res.status_code == 400
         assert stream_res.json()["error"]["code"] == "UNSAFE_URL"
+
+
+def test_player_response_failure_fallback_ipv4_and_health_log_filter(tmp_path: Path, capsys) -> None:
+    """Verify IPv4/cachedir/bgutil options, client fallback on player response failure, and health log filter."""
+    import logging
+    import yt_dlp
+    from app.main import _HealthCheckAccessFilter
+
+    settings = Settings(data_dir=tmp_path, upstream_proxy="http://user:secretpass@proxy.example:8080")
+    app = create_app(settings)
+    seen_opts: list[dict] = []
+
+    class FallbackYDL:
+        def __init__(self, opts):
+            self.opts = opts
+            seen_opts.append(opts)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def extract_info(self, _url, download=False):
+            # Log a warning containing proxy credentials to verify stdout logger redaction
+            self.opts["logger"].warning("http://user:secretpass@proxy.example:8080 failed once")
+            if len(seen_opts) == 1:
+                raise yt_dlp.utils.DownloadError(
+                    "ERROR: [youtube] 4VNNx1vhf5s: Failed to extract any player response"
+                )
+            return {
+                "id": "4VNNx1vhf5s",
+                "title": "Recovered Stream",
+                "uploader": "Channel",
+                "formats": [
+                    {
+                        "format_id": "18",
+                        "ext": "mp4",
+                        "height": 360,
+                        "vcodec": "avc1",
+                        "acodec": "mp4a",
+                    }
+                ],
+            }
+
+    with TestClient(app) as client:
+        with (
+            patch("app.security.socket.getaddrinfo", return_value=[(2, 1, 6, "", ("93.184.216.34", 443))]),
+            patch("app.prober.fetch_safe_head_sync", side_effect=RuntimeError("skip")),
+            patch("app.prober.yt_dlp.YoutubeDL", FallbackYDL),
+        ):
+            res = client.post("/api/probe", json={"url": "https://youtu.be/4VNNx1vhf5s"})
+            assert res.status_code == 200
+            assert res.json()["title"] == "Recovered Stream"
+
+    assert len(seen_opts) == 2
+    assert seen_opts[0]["source_address"] == "0.0.0.0"
+    assert seen_opts[0]["cachedir"] is False
+    assert seen_opts[0]["extractor_args"]["youtubepot-bgutilhttp"]["base_url"] == ["http://127.0.0.1:4416"]
+    assert "youtube" not in seen_opts[0]["extractor_args"]
+    assert seen_opts[1]["extractor_args"]["youtube"]["player_client"] == ["mweb", "tv", "web_safari"]
+
+    captured = capsys.readouterr().out
+    assert "secretpass" not in captured
+    assert "[redacted-proxy]" in captured
+
+    # When fallback also fails with player response error, API returns HTTP 422 CLOUD_HOST_RESTRICTED
+    class AlwaysFailPlayerYDL:
+        def __init__(self, _opts):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def extract_info(self, _url, download=False):
+            raise yt_dlp.utils.DownloadError("ERROR: [youtube] 4VNNx1vhf5s: Failed to extract any player response")
+
+    with TestClient(app) as client:
+        with (
+            patch("app.security.socket.getaddrinfo", return_value=[(2, 1, 6, "", ("93.184.216.34", 443))]),
+            patch("app.prober.fetch_safe_head_sync", side_effect=RuntimeError("skip")),
+            patch("app.prober.yt_dlp.YoutubeDL", AlwaysFailPlayerYDL),
+        ):
+            fail_res = client.post("/api/probe", json={"url": "https://youtu.be/4VNNx1vhf5s"})
+            assert fail_res.status_code == 422
+            assert fail_res.json()["error"]["code"] == "CLOUD_HOST_RESTRICTED"
+
+    # Verify Uvicorn access-log filter suppresses routine 200 /api/health but keeps /api/probe and errors
+    log_filter = _HealthCheckAccessFilter()
+    health_ok = logging.LogRecord(
+        "uvicorn.access", logging.INFO, "", 0, '%s - "%s %s HTTP/%s" %d', ("10.0.0.1", "GET", "/api/health", "1.1", 200), None
+    )
+    health_err = logging.LogRecord(
+        "uvicorn.access", logging.INFO, "", 0, '%s - "%s %s HTTP/%s" %d', ("10.0.0.1", "GET", "/api/health", "1.1", 503), None
+    )
+    probe_ok = logging.LogRecord(
+        "uvicorn.access", logging.INFO, "", 0, '%s - "%s %s HTTP/%s" %d', ("10.0.0.1", "POST", "/api/probe", "1.1", 200), None
+    )
+    assert log_filter.filter(health_ok) is False
+    assert log_filter.filter(health_err) is True
+    assert log_filter.filter(probe_ok) is True

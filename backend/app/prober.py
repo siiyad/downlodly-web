@@ -32,6 +32,10 @@ from app.security import (
     temporary_cookies_file,
     validate_external_url,
 )
+from app.ytdlp_helpers import (
+    build_base_ydl_opts,
+    should_retry_with_fallback_clients,
+)
 
 _IMAGE_EXTENSIONS = (".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif", ".svg")
 
@@ -688,9 +692,7 @@ def _sync_probe(
                 return direct_res
 
     # 2. Fallback to yt-dlp for supported public webpage video / social / Reel links
-    ydl_opts: dict[str, Any] = {
-        "quiet": True,
-        "no_warnings": True,
+    shared_ydl_opts: dict[str, Any] = {
         "skip_download": True,
         "extract_flat": "in_playlist" if include_playlist else False,
         "noplaylist": not include_playlist,
@@ -700,15 +702,29 @@ def _sync_probe(
         "playlistend": settings.max_playlist_items,
         "ignoreerrors": False,
     }
-    if settings.clean_upstream_proxy:
-        ydl_opts["proxy"] = settings.clean_upstream_proxy
 
-    try:
+    def _run_extract(fallback_clients: bool) -> Any:
+        opts = {
+            **build_base_ydl_opts(settings, fallback_clients=fallback_clients),
+            **shared_ydl_opts,
+        }
         with temporary_cookies_file(cookies_txt) as cookie_path:
             if cookie_path is not None:
-                ydl_opts["cookiefile"] = str(cookie_path)
-            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                info = ydl.extract_info(url, download=False)
+                opts["cookiefile"] = str(cookie_path)
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                return ydl.extract_info(url, download=False)
+
+    try:
+        try:
+            info = _run_extract(fallback_clients=False)
+        except yt_dlp.utils.DownloadError as first_exc:
+            if not should_retry_with_fallback_clients(first_exc):
+                raise
+            print(
+                "[yt-dlp INFO] Retrying probe with fallback YouTube player clients (mweb,tv,web_safari).",
+                flush=True,
+            )
+            info = _run_extract(fallback_clients=True)
     except yt_dlp.utils.DownloadError as exc:
         classified = classify_media_error(exc, context="inspect")
         raise ProbeError.from_classified(classified) from exc
