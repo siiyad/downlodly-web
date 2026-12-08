@@ -64,6 +64,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     const response = NextResponse.json(
       {
         job_id: created.job_id,
+        access_token: created.access_token,
         status: created.status,
         created_at: created.created_at,
         events_url: `/api/jobs/${created.job_id}/events`,

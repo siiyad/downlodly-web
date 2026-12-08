@@ -1,13 +1,15 @@
 import { NextRequest } from "next/server";
 import {
+  buildStreamingProxyHeaders,
   cleanErrorJson,
   fetchBackendWithColdStartRetry,
   forwardBackendError,
   getBackendBaseUrl,
 } from "@/lib/backend";
 
+export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-export const maxDuration = 60;
+export const maxDuration = 300;
 
 export async function POST(request: NextRequest): Promise<Response> {
   let body: unknown;
@@ -50,20 +52,12 @@ export async function POST(request: NextRequest): Promise<Response> {
       return await forwardBackendError(upstream);
     }
 
-    const headers = new Headers();
-    headers.set(
-      "Content-Type",
-      upstream.headers.get("content-type") || "application/octet-stream",
-    );
-    const disposition = upstream.headers.get("content-disposition");
-    if (disposition) headers.set("Content-Disposition", disposition);
-    const length = upstream.headers.get("content-length");
-    if (length) headers.set("Content-Length", length);
-    headers.set("Cache-Control", "private, no-store");
-    headers.set("X-Content-Type-Options", "nosniff");
+    const headers = buildStreamingProxyHeaders(upstream, {
+      fallbackFilename: "downlodly-media",
+    });
 
     return new Response(upstream.body, {
-      status: 200,
+      status: upstream.status,
       headers,
     });
   } catch {

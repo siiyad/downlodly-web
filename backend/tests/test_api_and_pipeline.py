@@ -1591,3 +1591,155 @@ def test_http_429_aborts_immediately_without_fallback_retry(tmp_path: Path) -> N
             assert res.json()["error"]["code"] == "CLOUD_HOST_RESTRICTED"
 
     assert attempts == 1
+
+
+def test_mobile_safari_head_range_probes_abort_and_416_preserve_job(tmp_path: Path) -> None:
+    """HEAD, Range: bytes=0-1 probes, 206 resume chunks, 416, and aborted GET must not invalidate a ready job."""
+    from datetime import datetime, timedelta, timezone
+    import hashlib
+    from app.models import JobMode, JobRecord, JobStage, OutputFileInfo
+    from app.streamer import build_content_disposition
+
+    settings = Settings(data_dir=tmp_path, job_ttl_seconds=60)
+    app = create_app(settings)
+
+    with TestClient(app) as client:
+        manager = app.state.job_manager
+        job_id = "abcdef123456"
+        token = "mobile-safari-token-999888777666"
+        token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+        out_dir = manager._job_dir(job_id) / "output"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        payload = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ" * 5000  # ~180 KB (> 1 chunk)
+        out_file = out_dir / "日本語 Clip.mp4"
+        out_file.write_bytes(payload)
+
+        now = datetime.now(timezone.utc)
+        job = JobRecord(
+            job_id=job_id,
+            status=JobStage.COMPLETED,
+            stage_label="Ready",
+            mode=JobMode.VIDEO,
+            container=ContainerFormat.MP4,
+            title="日本語 Clip",
+            source_url="https://example.com/clip.mp4",
+            percent=100.0,
+            outputs=[
+                OutputFileInfo(
+                    relative_path="日本語 Clip.mp4",
+                    filename="日本語 Clip.mp4",
+                    size_bytes=len(payload),
+                    mime_type="video/mp4",
+                    sha256="deadbeef",
+                )
+            ],
+            created_at=now,
+            updated_at=now,
+            expires_at=now + timedelta(seconds=180),
+            organization_template="flat",
+        )
+        manager.jobs[job_id] = job
+        manager._job_token_hashes[job_id] = token_hash
+        manager._save_token_hash(job_id, token_hash)
+        manager._save_job(job)
+
+        # Clean RFC 5987 Content-Disposition fallback for non-ASCII filenames
+        disp = build_content_disposition("日本語 Clip.mp4")
+        assert 'filename="Clip.mp4"' in disp
+        assert "filename*=UTF-8''" in disp
+        non_ascii_only = build_content_disposition("日本語.mp4")
+        assert 'filename="download.mp4"' in non_ascii_only
+
+        # 1. Preflight HEAD
+        head_res = client.head(f"/api/jobs/{job_id}/download?token={token}")
+        assert head_res.status_code == 200
+        assert head_res.headers["accept-ranges"] == "bytes"
+        assert int(head_res.headers["content-length"]) == len(payload)
+        assert (settings.jobs_dir / job_id).exists()
+
+        # 2. Safari Range: bytes=0-1 probe
+        probe_range = client.get(
+            f"/api/jobs/{job_id}/download?token={token}",
+            headers={"Range": "bytes=0-1"},
+        )
+        assert probe_range.status_code == 206
+        assert probe_range.headers["accept-ranges"] == "bytes"
+        assert probe_range.headers["content-range"] == f"bytes 0-1/{len(payload)}"
+        assert probe_range.content == payload[:2]
+        assert (settings.jobs_dir / job_id).exists()
+
+        # 3. Resume remaining bytes via open-ended Range: bytes=2-
+        tail_range = client.get(
+            f"/api/jobs/{job_id}/download?token={token}",
+            headers={"Range": "bytes=2-"},
+        )
+        assert tail_range.status_code == 206
+        assert tail_range.headers["content-range"] == f"bytes 2-{len(payload) - 1}/{len(payload)}"
+        assert tail_range.content == payload[2:]
+        assert (settings.jobs_dir / job_id).exists()
+
+        # 4. Suffix range & unsatisfiable 416 must NOT delete or consume
+        suffix_range = client.get(
+            f"/api/jobs/{job_id}/download?token={token}",
+            headers={"Range": "bytes=-4"},
+        )
+        assert suffix_range.status_code == 206
+        assert suffix_range.content == payload[-4:]
+        assert (settings.jobs_dir / job_id).exists()
+
+        bad_range = client.get(
+            f"/api/jobs/{job_id}/download?token={token}",
+            headers={"Range": f"bytes={len(payload) + 100}-"},
+        )
+        assert bad_range.status_code == 416
+        assert bad_range.headers["content-range"] == f"bytes */{len(payload)}"
+        assert (settings.jobs_dir / job_id).exists()
+
+        # 5. Aborted initial GET connection (reading only first chunk) must NOT consume/delete
+        with client.stream("GET", f"/api/jobs/{job_id}/download?token={token}") as partial_stream:
+            assert partial_stream.status_code == 200
+            first_chunk = next(partial_stream.iter_bytes(chunk_size=1024))
+            assert len(first_chunk) > 0
+        assert (settings.jobs_dir / job_id).exists()
+
+        # 6. Full GET completes cleanly and only then consumes token & removes files
+        full_res = client.get(f"/api/jobs/{job_id}/download?token={token}")
+        assert full_res.status_code == 200
+        assert full_res.content == payload
+        assert not (settings.jobs_dir / job_id).exists()
+
+        consumed_res = client.get(f"/api/jobs/{job_id}/download?token={token}")
+        assert consumed_res.status_code == 410
+
+
+def test_backend_without_shared_secret_ignores_extra_key_header(tmp_path: Path) -> None:
+    """When DOWNLODLY_SHARED_SECRET is unset (Render fallback), extra X-Downlodly-Key must not cause 401."""
+    settings = Settings(data_dir=tmp_path, shared_secret=None)
+    app = create_app(settings)
+
+    class SimpleYDL:
+        def __init__(self, _opts):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def extract_info(self, _url, download=False):
+            return {"title": "Render Fallback OK", "formats": []}
+
+    with TestClient(app) as client:
+        with (
+            patch("app.security.socket.getaddrinfo", return_value=[(2, 1, 6, "", ("93.184.216.34", 443))]),
+            patch("app.prober.fetch_safe_head_sync", side_effect=RuntimeError("skip")),
+            patch("app.prober.yt_dlp.YoutubeDL", SimpleYDL),
+        ):
+            res = client.post(
+                "/api/probe",
+                json={"url": "https://example.com/video.mp4"},
+                headers={"X-Downlodly-Key": "stale-tunnel-secret"},
+            )
+            assert res.status_code == 200
+            assert res.json()["title"] == "Render Fallback OK"

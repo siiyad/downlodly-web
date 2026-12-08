@@ -1,5 +1,6 @@
 import { NextRequest } from "next/server";
 import {
+  buildStreamingProxyHeaders,
   cleanErrorJson,
   fetchBackendWithColdStartRetry,
   forwardBackendError,
@@ -8,8 +9,9 @@ import {
   readJobTokenFromRequest,
 } from "@/lib/backend";
 
+export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-export const maxDuration = 60;
+export const maxDuration = 300;
 
 export async function GET(
   request: NextRequest,
@@ -30,12 +32,18 @@ export async function GET(
     return cleanErrorJson(400, "INVALID_PATH", "Invalid request", "File path is required.");
   }
 
+  const forwardHeaders: Record<string, string> = { "X-Job-Token": token };
+  const rangeHeader = request.headers.get("range");
+  if (rangeHeader) {
+    forwardHeaders["Range"] = rangeHeader;
+  }
+
   try {
     const upstream = await fetchBackendWithColdStartRetry(
       `${getBackendBaseUrl()}/api/jobs/${id}/file?path=${encodeURIComponent(relPath)}`,
       {
         method: "GET",
-        headers: { "X-Job-Token": token },
+        headers: forwardHeaders,
         cache: "no-store",
         timeoutMs: 30000,
         retryDelayMs: 1500,
@@ -47,20 +55,12 @@ export async function GET(
       return await forwardBackendError(upstream);
     }
 
-    const headers = new Headers();
-    headers.set(
-      "Content-Type",
-      upstream.headers.get("content-type") || "application/octet-stream",
-    );
-    const disposition = upstream.headers.get("content-disposition");
-    if (disposition) headers.set("Content-Disposition", disposition);
-    const length = upstream.headers.get("content-length");
-    if (length) headers.set("Content-Length", length);
-    headers.set("Cache-Control", "private, no-store");
-    headers.set("X-Content-Type-Options", "nosniff");
+    const headers = buildStreamingProxyHeaders(upstream, {
+      defaultAcceptRanges: true,
+    });
 
     return new Response(upstream.body, {
-      status: 200,
+      status: upstream.status,
       headers,
     });
   } catch {

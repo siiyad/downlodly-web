@@ -14,6 +14,7 @@ import {
   downloadOneTimeJobFile,
   getJob,
   inspectMediaUrl,
+  isMobileBrowser,
   streamDirectDownload,
   subscribeJobEvents,
 } from "@/lib/api";
@@ -45,6 +46,7 @@ export default function HomePage() {
   const [probeData, setProbeData] = useState<ProbeResponse | null>(null);
 
   const [activeJob, setActiveJob] = useState<JobRecord | null>(null);
+  const [jobTokens, setJobTokens] = useState<Record<string, string>>({});
   const [jobDeliveryStatus, setJobDeliveryStatus] =
     useState<JobDeliveryStatus>("idle");
   const [jobDeliveryMessage, setJobDeliveryMessage] = useState<string | null>(
@@ -62,6 +64,14 @@ export default function HomePage() {
   const streamAbortRef = useRef<AbortController | null>(null);
   const wakingTimerRef = useRef<number | null>(null);
   const consumedJobIdsRef = useRef<Set<string>>(new Set());
+  const activeBlobUrlRef = useRef<string | null>(null);
+
+  const revokeActiveBlobUrl = useCallback(() => {
+    if (activeBlobUrlRef.current) {
+      URL.revokeObjectURL(activeBlobUrlRef.current);
+      activeBlobUrlRef.current = null;
+    }
+  }, []);
 
   const stopWakingTimer = useCallback(() => {
     if (wakingTimerRef.current !== null) {
@@ -101,10 +111,11 @@ export default function HomePage() {
       stopWakingTimer();
       stopSubscription();
       abortDirectStream();
+      revokeActiveBlobUrl();
     };
-  }, [abortDirectStream, stopSubscription, stopWakingTimer]);
+  }, [abortDirectStream, revokeActiveBlobUrl, stopSubscription, stopWakingTimer]);
 
-  const deliverOneTimeJob = useCallback(async (job: JobRecord) => {
+  const deliverOneTimeJob = useCallback(async (job: JobRecord, token?: string) => {
     if (!job.outputs || job.outputs.length === 0) return;
     setJobDeliveryStatus("saving");
     setJobDeliveryMessage(null);
@@ -117,6 +128,7 @@ export default function HomePage() {
       await downloadOneTimeJobFile(job.job_id, {
         fallbackFilename: fallback,
         bundleZip,
+        token,
       });
       setJobDeliveryStatus("saved");
       setHistoryItems(upsertLocalHistory({ ...job, consumed: true }));
@@ -131,15 +143,23 @@ export default function HomePage() {
         setJobDeliveryMessage(
           err instanceof Error
             ? err.message
-            : "Could not start download. Click Save to Device to retry.",
+            : "Could not start download. Tap Save to Device to retry.",
         );
       }
     }
   }, []);
 
+  const handleMarkJobSaved = useCallback((job: JobRecord) => {
+    consumedJobIdsRef.current.add(job.job_id);
+    setJobDeliveryStatus("saved");
+    setJobDeliveryMessage(null);
+    setHistoryItems(upsertLocalHistory({ ...job, consumed: true }));
+  }, []);
+
   async function handleInspect(targetUrl: string) {
     stopSubscription();
     abortDirectStream();
+    revokeActiveBlobUrl();
     setActiveJob(null);
     setDirectStream(null);
     setJobDeliveryStatus("idle");
@@ -175,6 +195,7 @@ export default function HomePage() {
   ) {
     stopSubscription();
     abortDirectStream();
+    revokeActiveBlobUrl();
     setActiveJob(null);
     setJobDeliveryStatus("idle");
     setJobDeliveryMessage(null);
@@ -211,6 +232,7 @@ export default function HomePage() {
         },
       });
 
+      activeBlobUrlRef.current = result.blobUrl;
       setDirectStream((prev) =>
         prev && prev.id === streamId
           ? {
@@ -219,6 +241,7 @@ export default function HomePage() {
               loadedBytes: result.bytes,
               totalBytes: result.bytes,
               filename: result.filename,
+              blobUrl: result.blobUrl,
             }
           : prev,
       );
@@ -296,10 +319,17 @@ export default function HomePage() {
     setJobDeliveryMessage(null);
     stopSubscription();
     abortDirectStream();
+    revokeActiveBlobUrl();
     startWakingTimer();
 
     try {
       const created = await createJob(payload);
+      if (created.access_token) {
+        setJobTokens((prev) => ({
+          ...prev,
+          [created.job_id]: created.access_token!,
+        }));
+      }
       const initialJob: JobRecord = {
         job_id: created.job_id,
         status: created.status,
@@ -343,7 +373,9 @@ export default function HomePage() {
           ) {
             consumedJobIdsRef.current.add(updated.job_id);
             setHistoryItems(upsertLocalHistory(updated));
-            void deliverOneTimeJob(updated);
+            if (!isMobileBrowser()) {
+              void deliverOneTimeJob(updated, created.access_token);
+            }
           } else {
             setHistoryItems(upsertLocalHistory(updated));
           }
@@ -399,6 +431,7 @@ export default function HomePage() {
   function handleResetHome() {
     stopSubscription();
     abortDirectStream();
+    revokeActiveBlobUrl();
     setActiveJob(null);
     setDirectStream(null);
     setJobDeliveryStatus("idle");
@@ -446,6 +479,7 @@ export default function HomePage() {
               key={probeData?.url ?? "empty"}
               probe={probeData}
               activeJob={activeJob}
+              activeJobToken={activeJob ? jobTokens[activeJob.job_id] : undefined}
               jobDeliveryStatus={jobDeliveryStatus}
               jobDeliveryMessage={jobDeliveryMessage}
               directStream={directStream}
@@ -455,12 +489,13 @@ export default function HomePage() {
               submitError={submitError}
               onStartTransfer={handleStartTransfer}
               onStartStreamDownload={handleStartStreamDownload}
-              onDownloadJobNow={deliverOneTimeJob}
+              onMarkJobSaved={handleMarkJobSaved}
               onCancelDirectStream={abortDirectStream}
               onCancelJob={handleCancelJob}
               onResetJobView={() => {
                 stopSubscription();
                 abortDirectStream();
+                revokeActiveBlobUrl();
                 setActiveJob(null);
                 setDirectStream(null);
                 setJobDeliveryStatus("idle");

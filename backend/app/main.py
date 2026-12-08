@@ -6,6 +6,7 @@ import asyncio
 from contextlib import asynccontextmanager
 import hmac
 import logging
+from pathlib import Path
 
 import httpx
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
@@ -27,6 +28,12 @@ from app.models import (
 from app.prober import ProbeError, probe_media_url
 from app.security import UnsafePathError, UnsafeURLError, resolve_safe_redirect_async
 from app.streamer import build_content_disposition, handle_stream_download
+
+
+def _read_file_chunk(path: "Path", offset: int, size: int) -> bytes:
+    with path.open("rb") as fh:
+        fh.seek(offset)
+        return fh.read(size)
 
 
 def _error_response(
@@ -127,9 +134,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         allow_origins=cfg.allowed_origins_list,
         allow_origin_regex=cfg.cors_origin_regex,
         allow_credentials=False,
-        allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
-        allow_headers=["Content-Type", "Accept", "X-Job-Token", "X-Downlodly-Key", "Authorization"],
-        expose_headers=["Content-Disposition", "Content-Length"],
+        allow_methods=["GET", "HEAD", "POST", "DELETE", "OPTIONS"],
+        allow_headers=["Content-Type", "Accept", "Range", "X-Job-Token", "X-Downlodly-Key", "Authorization"],
+        expose_headers=["Content-Disposition", "Content-Length", "Accept-Ranges", "Content-Range"],
     )
 
     expected_shared_secret = cfg.clean_shared_secret
@@ -354,47 +361,81 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             )
 
         range_header = request.headers.get("range")
-        if range_header and range_header.startswith("bytes="):
+        if range_header and range_header.lower().startswith("bytes="):
             range_spec = range_header[6:].split(",", 1)[0].strip()
             start_str, sep, end_str = range_spec.partition("-")
-            if sep:
-                start = int(start_str) if start_str.isdigit() else 0
-                end = int(end_str) if end_str.isdigit() else file_size - 1
-                end = min(end, file_size - 1) if file_size > 0 else 0
-                if 0 <= start <= end < file_size:
-                    length = end - start + 1
+            if sep and (start_str.isdigit() or end_str.isdigit()):
+                if not start_str and end_str.isdigit():
+                    suffix_len = int(end_str)
+                    if suffix_len <= 0 or file_size == 0:
+                        return Response(
+                            status_code=416,
+                            headers={
+                                **base_headers,
+                                "Content-Range": f"bytes */{file_size}",
+                            },
+                        )
+                    start = max(0, file_size - suffix_len)
+                    end = file_size - 1
+                else:
+                    start = int(start_str) if start_str.isdigit() else 0
+                    end = int(end_str) if end_str.isdigit() else file_size - 1
+                    end = min(end, file_size - 1) if file_size > 0 else 0
 
-                    def _iter_range():
-                        remaining = length
-                        with file_path.open("rb") as fh:
-                            fh.seek(start)
-                            while remaining > 0:
-                                chunk = fh.read(min(65536, remaining))
-                                if not chunk:
-                                    break
-                                remaining -= len(chunk)
-                                yield chunk
-
-                    return StreamingResponse(
-                        _iter_range(),
-                        status_code=206,
-                        media_type=mime_type,
+                if file_size == 0 or start < 0 or start >= file_size or start > end:
+                    return Response(
+                        status_code=416,
                         headers={
                             **base_headers,
-                            "Content-Range": f"bytes {start}-{end}/{file_size}",
-                            "Content-Length": str(length),
+                            "Content-Range": f"bytes */{file_size}",
                         },
                     )
 
-        def _iter_and_cleanup():
-            bytes_sent = 0
+                length = end - start + 1
+
+                async def _iter_range():
+                    offset = start
+                    remaining = length
+                    while remaining > 0:
+                        chunk = await asyncio.to_thread(
+                            _read_file_chunk,
+                            file_path,
+                            offset,
+                            min(262144, remaining),
+                        )
+                        if not chunk:
+                            break
+                        offset += len(chunk)
+                        remaining -= len(chunk)
+                        yield chunk
+
+                return StreamingResponse(
+                    _iter_range(),
+                    status_code=206,
+                    media_type=mime_type,
+                    headers={
+                        **base_headers,
+                        "Content-Range": f"bytes {start}-{end}/{file_size}",
+                        "Content-Length": str(length),
+                    },
+                )
+
+        async def _iter_and_cleanup():
+            offset = 0
             completed_full_stream = False
             try:
-                with file_path.open("rb") as fh:
-                    while chunk := fh.read(65536):
-                        bytes_sent += len(chunk)
-                        yield chunk
-                completed_full_stream = bytes_sent >= file_size
+                while True:
+                    chunk = await asyncio.to_thread(
+                        _read_file_chunk,
+                        file_path,
+                        offset,
+                        262144,
+                    )
+                    if not chunk:
+                        break
+                    offset += len(chunk)
+                    yield chunk
+                completed_full_stream = file_size > 0 and offset >= file_size
             finally:
                 if completed_full_stream:
                     manager.mark_download_consumed(job_id, token_hash)
@@ -421,6 +462,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             path=file_path,
             filename=filename,
             media_type=mime_type,
+            headers={
+                "Content-Disposition": build_content_disposition(filename),
+                "Cache-Control": "no-store, max-age=0",
+                "X-Content-Type-Options": "nosniff",
+            },
         )
 
     @app.get("/api/thumbnail")

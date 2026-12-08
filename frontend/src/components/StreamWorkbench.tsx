@@ -10,11 +10,10 @@ import {
   FolderOutput,
   Headphones,
   Image as ImageIcon,
-  Loader2,
   RotateCcw,
 } from "lucide-react";
 import { useMemo, useState, type FormEvent, type KeyboardEvent } from "react";
-import { getSingleFileUrl, getThumbnailProxyUrl } from "@/lib/api";
+import { getDownloadUrl, getSingleFileUrl, getThumbnailProxyUrl } from "@/lib/api";
 import {
   FOLDER_PRESETS,
   extractSourceDomain,
@@ -43,6 +42,7 @@ import type {
 interface StreamWorkbenchProps {
   probe: ProbeResponse | null;
   activeJob: JobRecord | null;
+  activeJobToken?: string;
   jobDeliveryStatus: JobDeliveryStatus;
   jobDeliveryMessage: string | null;
   directStream: DirectStreamState | null;
@@ -55,7 +55,7 @@ interface StreamWorkbenchProps {
     payload: StreamDownloadRequest,
     meta: { title: string; container: string; formatLabel: string },
   ) => Promise<void>;
-  onDownloadJobNow: (job: JobRecord) => Promise<void>;
+  onMarkJobSaved: (job: JobRecord) => void;
   onCancelDirectStream: () => void;
   onCancelJob: (jobId: string) => Promise<void>;
   onResetJobView: () => void;
@@ -186,6 +186,7 @@ function sourceTypeBadge(probe: ProbeResponse): string {
 export function StreamWorkbench({
   probe,
   activeJob,
+  activeJobToken,
   jobDeliveryStatus,
   jobDeliveryMessage,
   directStream,
@@ -195,7 +196,7 @@ export function StreamWorkbench({
   submitError,
   onStartTransfer,
   onStartStreamDownload,
-  onDownloadJobNow,
+  onMarkJobSaved,
   onCancelDirectStream,
   onCancelJob,
   onResetJobView,
@@ -526,7 +527,7 @@ export function StreamWorkbench({
             </div>
           ) : null}
 
-          <div className="flex items-center justify-between gap-3 pt-1">
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
             {completed && directStream.filename ? (
               <span className="text-xs font-mono text-[#15803d] truncate">
                 {directStream.filename}
@@ -535,25 +536,38 @@ export function StreamWorkbench({
               <span />
             )}
 
-            {streaming ? (
-              <button
-                type="button"
-                onClick={onCancelDirectStream}
-                className="inline-flex items-center gap-1.5 min-h-[36px] px-3.5 rounded-lg border border-[#e2e8f0] bg-white hover:bg-[#f8fafc] text-xs font-medium text-[#334155] transition-colors duration-150 cursor-pointer shrink-0"
-              >
-                <Ban size={14} aria-hidden="true" />
-                <span>Cancel</span>
-              </button>
-            ) : probe ? (
-              <button
-                type="button"
-                onClick={onResetJobView}
-                className="inline-flex items-center gap-1.5 min-h-[38px] px-4 rounded-lg border border-[#e2e8f0] bg-white hover:bg-[#f8fafc] text-xs font-medium text-[#0f172a] transition-colors duration-150 cursor-pointer shrink-0"
-              >
-                <RotateCcw size={14} aria-hidden="true" />
-                <span>Back to formats</span>
-              </button>
-            ) : null}
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {completed && directStream.blobUrl && directStream.filename ? (
+                <a
+                  href={directStream.blobUrl}
+                  download={directStream.filename}
+                  className="inline-flex items-center justify-center gap-2 min-h-[38px] px-4 rounded-lg bg-[#2563eb] hover:bg-[#1d4ed8] text-white text-xs font-semibold transition-colors duration-150 cursor-pointer no-underline"
+                >
+                  <ArrowDownToLine size={14} aria-hidden="true" />
+                  <span>Save to Device</span>
+                </a>
+              ) : null}
+
+              {streaming ? (
+                <button
+                  type="button"
+                  onClick={onCancelDirectStream}
+                  className="inline-flex items-center gap-1.5 min-h-[36px] px-3.5 rounded-lg border border-[#e2e8f0] bg-white hover:bg-[#f8fafc] text-xs font-medium text-[#334155] transition-colors duration-150 cursor-pointer shrink-0"
+                >
+                  <Ban size={14} aria-hidden="true" />
+                  <span>Cancel</span>
+                </button>
+              ) : probe ? (
+                <button
+                  type="button"
+                  onClick={onResetJobView}
+                  className="inline-flex items-center gap-1.5 min-h-[38px] px-4 rounded-lg border border-[#e2e8f0] bg-white hover:bg-[#f8fafc] text-xs font-medium text-[#0f172a] transition-colors duration-150 cursor-pointer shrink-0"
+                >
+                  <RotateCcw size={14} aria-hidden="true" />
+                  <span>Back to formats</span>
+                </button>
+              ) : null}
+            </div>
           </div>
         </div>
       </section>
@@ -685,29 +699,36 @@ export function StreamWorkbench({
               ) : null}
 
               <div className="flex flex-wrap items-center gap-2.5">
-                {jobDeliveryStatus !== "expired" ? (
-                  <button
-                    type="button"
-                    disabled={jobDeliveryStatus === "saving"}
-                    onClick={() => void onDownloadJobNow(activeJob)}
-                    className="inline-flex items-center justify-center gap-2 min-h-[42px] px-5 rounded-xl bg-[#2563eb] hover:bg-[#1d4ed8] disabled:opacity-65 text-white text-sm font-semibold transition-colors duration-150 flex-1 sm:flex-initial cursor-pointer disabled:cursor-not-allowed"
-                  >
-                    {jobDeliveryStatus === "saving" ? (
-                      <Loader2 size={16} aria-hidden="true" className="animate-spin" />
-                    ) : activeJob.outputs.length > 1 ? (
-                      <Archive size={16} aria-hidden="true" />
-                    ) : (
-                      <ArrowDownToLine size={16} aria-hidden="true" />
-                    )}
-                    <span>
-                      {jobDeliveryStatus === "saving"
-                        ? "Preparing download..."
-                        : activeJob.outputs.length > 1
+                {jobDeliveryStatus !== "expired" ? (() => {
+                  const bundleZip = activeJob.outputs.length > 1;
+                  const downloadFilename = bundleZip
+                    ? `downlodly-${activeJob.job_id}.zip`
+                    : activeJob.outputs[0]?.filename || `downlodly-${activeJob.job_id}`;
+                  const downloadHref = getDownloadUrl(
+                    activeJob.job_id,
+                    bundleZip,
+                    activeJobToken,
+                  );
+                  return (
+                    <a
+                      href={downloadHref}
+                      download={downloadFilename}
+                      onClick={() => onMarkJobSaved(activeJob)}
+                      className="inline-flex items-center justify-center gap-2 min-h-[42px] px-5 rounded-xl bg-[#2563eb] hover:bg-[#1d4ed8] text-white text-sm font-semibold transition-colors duration-150 flex-1 sm:flex-initial cursor-pointer no-underline"
+                    >
+                      {bundleZip ? (
+                        <Archive size={16} aria-hidden="true" />
+                      ) : (
+                        <ArrowDownToLine size={16} aria-hidden="true" />
+                      )}
+                      <span>
+                        {bundleZip
                           ? `Save Archive (${formatBytes(activeJob.zip_size_bytes)})`
                           : "Save to Device"}
-                    </span>
-                  </button>
-                ) : null}
+                      </span>
+                    </a>
+                  );
+                })() : null}
 
                 {canPickFolder &&
                 activeJob.outputs.length > 1 &&
@@ -752,7 +773,11 @@ export function StreamWorkbench({
                         {out.relative_path}
                       </span>
                       <a
-                        href={getSingleFileUrl(activeJob.job_id, out.relative_path)}
+                        href={getSingleFileUrl(
+                          activeJob.job_id,
+                          out.relative_path,
+                          activeJobToken,
+                        )}
                         download={out.filename}
                         className="font-mono text-[#2563eb] hover:underline shrink-0 tabular-nums"
                       >

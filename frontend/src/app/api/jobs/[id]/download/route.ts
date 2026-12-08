@@ -1,5 +1,6 @@
 import { NextRequest } from "next/server";
 import {
+  buildStreamingProxyHeaders,
   cleanErrorJson,
   fetchBackendWithColdStartRetry,
   forwardBackendError,
@@ -10,8 +11,9 @@ import {
   readJobTokenFromRequest,
 } from "@/lib/backend";
 
+export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-export const maxDuration = 60;
+export const maxDuration = 300;
 
 async function handleDownloadProxy(
   request: NextRequest,
@@ -49,6 +51,16 @@ async function handleDownloadProxy(
       },
     );
 
+    if (upstream.status === 416) {
+      const headers = buildStreamingProxyHeaders(upstream, {
+        defaultAcceptRanges: true,
+      });
+      return new Response(null, {
+        status: 416,
+        headers,
+      });
+    }
+
     if (!upstream.ok || (method === "GET" && !upstream.body)) {
       const errorRes = await forwardBackendError(upstream);
       if (upstream.status === 410) {
@@ -63,21 +75,10 @@ async function handleDownloadProxy(
       return errorRes;
     }
 
-    const headers = new Headers();
-    headers.set(
-      "Content-Type",
-      upstream.headers.get("content-type") || "application/octet-stream",
-    );
-    const disposition = upstream.headers.get("content-disposition");
-    if (disposition) headers.set("Content-Disposition", disposition);
-    const length = upstream.headers.get("content-length");
-    if (length) headers.set("Content-Length", length);
-    const contentRange = upstream.headers.get("content-range");
-    if (contentRange) headers.set("Content-Range", contentRange);
-    const acceptRanges = upstream.headers.get("accept-ranges");
-    if (acceptRanges) headers.set("Accept-Ranges", acceptRanges);
-    headers.set("Cache-Control", "private, no-store");
-    headers.set("X-Content-Type-Options", "nosniff");
+    const headers = buildStreamingProxyHeaders(upstream, {
+      defaultAcceptRanges: true,
+      fallbackFilename: bundle === "zip" ? `downlodly-${id}.zip` : `downlodly-${id}`,
+    });
 
     if (method === "HEAD") {
       return new Response(null, {

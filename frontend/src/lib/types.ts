@@ -141,6 +141,7 @@ export interface CreateJobRequest {
 
 export interface CreateJobResponse {
   job_id: string;
+  access_token?: string;
   status: JobStage;
   created_at: string;
   events_url: string;
@@ -215,5 +216,6 @@ export interface DirectStreamState {
   loadedBytes: number;
   totalBytes: number | null;
   filename?: string;
+  blobUrl?: string;
   error?: StructuredErrorDetail | null;
 }

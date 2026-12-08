@@ -114,13 +114,36 @@ export async function deleteJob(jobId: string): Promise<void> {
   if (!res.ok) throw await parseError(res);
 }
 
-export function getDownloadUrl(jobId: string, bundleZip = false): string {
-  const base = `/api/jobs/${encodeURIComponent(jobId)}/download`;
-  return bundleZip ? `${base}?bundle=zip` : base;
+export function isMobileBrowser(): boolean {
+  if (typeof navigator === "undefined") return false;
+  const ua = navigator.userAgent || "";
+  if (/Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini|Mobile/i.test(ua)) {
+    return true;
+  }
+  return navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1;
 }
 
-export function getSingleFileUrl(jobId: string, relPath: string): string {
-  return `/api/jobs/${encodeURIComponent(jobId)}/file?path=${encodeURIComponent(relPath)}`;
+export function getDownloadUrl(
+  jobId: string,
+  bundleZip = false,
+  token?: string,
+): string {
+  const base = `/api/jobs/${encodeURIComponent(jobId)}/download`;
+  const params = new URLSearchParams();
+  if (token) params.set("token", token);
+  if (bundleZip) params.set("bundle", "zip");
+  const qs = params.toString();
+  return qs ? `${base}?${qs}` : base;
+}
+
+export function getSingleFileUrl(
+  jobId: string,
+  relPath: string,
+  token?: string,
+): string {
+  const params = new URLSearchParams({ path: relPath });
+  if (token) params.set("token", token);
+  return `/api/jobs/${encodeURIComponent(jobId)}/file?${params.toString()}`;
 }
 
 export function getThumbnailProxyUrl(thumbUrl: string): string {
@@ -174,7 +197,7 @@ async function consumeResponseAndSave(
   res: Response,
   fallbackFilename: string,
   onProgress?: (loadedBytes: number, totalBytes: number | null) => void,
-): Promise<{ filename: string; bytes: number; mimeType: string }> {
+): Promise<{ filename: string; bytes: number; mimeType: string; blobUrl: string }> {
   const mimeType = res.headers.get("content-type") || "application/octet-stream";
   const filename = extractFilenameFromDisposition(
     res.headers.get("content-disposition"),
@@ -184,30 +207,33 @@ async function consumeResponseAndSave(
   const parsedLen = lengthHeader ? Number(lengthHeader) : NaN;
   const totalBytes = Number.isFinite(parsedLen) && parsedLen > 0 ? parsedLen : null;
 
+  let blob: Blob;
   if (!res.body) {
-    const blob = await res.blob();
+    blob = await res.blob();
     onProgress?.(blob.size, blob.size || totalBytes);
-    triggerBlobDownload(blob, filename);
-    return { filename, bytes: blob.size, mimeType };
-  }
+  } else {
+    const reader = res.body.getReader();
+    const chunks: Uint8Array<ArrayBuffer>[] = [];
+    let loadedBytes = 0;
 
-  const reader = res.body.getReader();
-  const chunks: Uint8Array<ArrayBuffer>[] = [];
-  let loadedBytes = 0;
-
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    if (value && value.byteLength > 0) {
-      chunks.push(new Uint8Array(value));
-      loadedBytes += value.byteLength;
-      onProgress?.(loadedBytes, totalBytes);
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value && value.byteLength > 0) {
+        chunks.push(new Uint8Array(value));
+        loadedBytes += value.byteLength;
+        onProgress?.(loadedBytes, totalBytes);
+      }
     }
+
+    blob = new Blob(chunks, { type: mimeType });
   }
 
-  const blob = new Blob(chunks, { type: mimeType });
-  triggerBlobDownload(blob, filename);
-  return { filename, bytes: blob.size, mimeType };
+  const blobUrl = URL.createObjectURL(blob);
+  if (!isMobileBrowser()) {
+    triggerNativeDownload(blobUrl, filename);
+  }
+  return { filename, bytes: blob.size, mimeType, blobUrl };
 }
 
 export async function streamDirectDownload(
@@ -217,7 +243,7 @@ export async function streamDirectDownload(
     onProgress?: (loadedBytes: number, totalBytes: number | null) => void;
     signal?: AbortSignal;
   } = {},
-): Promise<{ filename: string; bytes: number; mimeType: string }> {
+): Promise<{ filename: string; bytes: number; mimeType: string; blobUrl: string }> {
   const res = await fetch("/api/stream-download", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -237,31 +263,15 @@ export async function downloadOneTimeJobFile(
   options: {
     fallbackFilename?: string;
     bundleZip?: boolean;
+    token?: string;
     onProgress?: (loadedBytes: number, totalBytes: number | null) => void;
     signal?: AbortSignal;
   } = {},
 ): Promise<{ filename: string; bytes: number; mimeType: string }> {
-  const downloadUrl = getDownloadUrl(jobId, options.bundleZip);
-  const probeRes = await fetch(downloadUrl, {
-    method: "HEAD",
-    cache: "no-store",
-    signal: options.signal,
-  });
-  if (!probeRes.ok) throw await parseError(probeRes);
-
-  const mimeType =
-    probeRes.headers.get("content-type") || "application/octet-stream";
-  const filename = extractFilenameFromDisposition(
-    probeRes.headers.get("content-disposition"),
-    options.fallbackFilename || `downlodly-${jobId}`,
-  );
-  const lengthHeader = probeRes.headers.get("content-length");
-  const parsedLen = lengthHeader ? Number(lengthHeader) : NaN;
-  const bytes = Number.isFinite(parsedLen) && parsedLen > 0 ? parsedLen : 0;
-
-  options.onProgress?.(bytes, bytes || null);
+  const downloadUrl = getDownloadUrl(jobId, options.bundleZip, options.token);
+  const filename = options.fallbackFilename || `downlodly-${jobId}`;
   triggerNativeDownload(downloadUrl, filename);
-  return { filename, bytes, mimeType };
+  return { filename, bytes: 0, mimeType: "application/octet-stream" };
 }
 
 function isTerminalStage(status: JobRecord["status"]): boolean {

@@ -35,7 +35,50 @@ export function readJobTokenFromRequest(
   if (cookieVal) return cookieVal;
   const headerVal = request.headers.get("x-job-token")?.trim();
   if (headerVal) return headerVal;
+  const queryVal = request.nextUrl.searchParams.get("token")?.trim();
+  if (queryVal) return queryVal;
   return null;
+}
+
+export function buildStreamingProxyHeaders(
+  upstream: Response,
+  options: {
+    defaultAcceptRanges?: boolean;
+    fallbackFilename?: string;
+  } = {},
+): Headers {
+  const headers = new Headers();
+  headers.set(
+    "Content-Type",
+    upstream.headers.get("content-type") || "application/octet-stream",
+  );
+  const disposition = upstream.headers.get("content-disposition");
+  if (disposition) {
+    headers.set("Content-Disposition", disposition);
+  } else if (options.fallbackFilename) {
+    const ascii =
+      options.fallbackFilename
+        .replace(/[^\x20-\x7e]/g, "")
+        .replace(/["\\;\r\n]+/g, "")
+        .trim() || "download";
+    headers.set(
+      "Content-Disposition",
+      `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(options.fallbackFilename)}`,
+    );
+  }
+  const length = upstream.headers.get("content-length");
+  if (length) headers.set("Content-Length", length);
+  const contentRange = upstream.headers.get("content-range");
+  if (contentRange) headers.set("Content-Range", contentRange);
+  const acceptRanges = upstream.headers.get("accept-ranges");
+  if (acceptRanges) {
+    headers.set("Accept-Ranges", acceptRanges);
+  } else if (options.defaultAcceptRanges) {
+    headers.set("Accept-Ranges", "bytes");
+  }
+  headers.set("Cache-Control", "no-store");
+  headers.set("X-Content-Type-Options", "nosniff");
+  return headers;
 }
 
 export function isHttpsRequest(request: NextRequest): boolean {

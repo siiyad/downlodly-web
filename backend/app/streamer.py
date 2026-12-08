@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import io
 import os
+import re
 import subprocess
 from pathlib import PurePosixPath
 from typing import Any, AsyncIterator
@@ -80,8 +81,12 @@ _DIRECT_EXTENSIONS = (
 
 
 def _content_disposition(filename: str) -> str:
-    ascii_name = filename.encode("ascii", "ignore").decode("ascii").strip() or "download"
-    ascii_name = ascii_name.replace('"', "")
+    pos = PurePosixPath(filename)
+    stem_ascii = pos.stem.encode("ascii", "ignore").decode("ascii").strip()
+    ext_ascii = pos.suffix.encode("ascii", "ignore").decode("ascii").strip()
+    stem_clean = re.sub(r'["\\;\r\n]+', "", stem_ascii).strip(" .") or "download"
+    ext_clean = re.sub(r'["\\;\r\n]+', "", ext_ascii)
+    ascii_name = f"{stem_clean}{ext_clean}" if ext_clean else stem_clean
     utf8_name = quote(filename)
     return f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{utf8_name}"
 

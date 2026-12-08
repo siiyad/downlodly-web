@@ -7,17 +7,28 @@ popd >nul
 
 set "SCRIPTS_DIR=%ROOT_DIR%\scripts"
 set "BACKEND_DIR=%ROOT_DIR%\backend"
+set "FRONTEND_DIR=%ROOT_DIR%\frontend"
 set "VENV_PYTHON=%BACKEND_DIR%\.venv\Scripts\python.exe"
 set "TUNNEL_ENV=%ROOT_DIR%\.env.tunnel"
 if not exist "%TUNNEL_ENV%" if exist "%BACKEND_DIR%\.env.tunnel" set "TUNNEL_ENV=%BACKEND_DIR%\.env.tunnel"
 set "BACKEND_PID_FILE=%SCRIPTS_DIR%\.downlodly-tunnel-backend.pid"
 set "BACKEND_LOG=%SCRIPTS_DIR%\.downlodly-tunnel-backend.log"
 set "BACKEND_ERR=%SCRIPTS_DIR%\.downlodly-tunnel-backend.err.log"
+set "TUNNEL_PID_FILE=%SCRIPTS_DIR%\.downlodly-tunnel.pid"
+set "TUNNEL_LOG=%SCRIPTS_DIR%\.downlodly-tunnel.log"
+set "TUNNEL_ERR=%SCRIPTS_DIR%\.downlodly-tunnel.err.log"
 
 echo ============================================================
-echo   Downlodly Secure Cloudflare Tunnel Launcher
+echo   Downlodly Secure Cloudflare Tunnel + Vercel Auto-Sync
 echo ============================================================
 echo.
+
+where npx >nul 2>&1
+if errorlevel 1 (
+    echo [ERROR] Node.js / npx was not found on PATH. Install Node.js 20+ and try again.
+    pause
+    exit /b 1
+)
 
 if not exist "%TUNNEL_ENV%" (
     echo Creating local tunnel secret file at .env.tunnel ...
@@ -27,10 +38,10 @@ if not exist "%TUNNEL_ENV%" (
         echo DOWNLODLY_SHARED_SECRET=!GENERATED_SECRET!
     ) > "%TUNNEL_ENV%"
     echo [INFO] Generated DOWNLODLY_SHARED_SECRET in .env.tunnel
-    echo [INFO] Add that same DOWNLODLY_SHARED_SECRET in Vercel Project Settings ^> Environment Variables.
     echo.
 )
 
+set "DOWNLODLY_SHARED_SECRET="
 for /f "usebackq eol=# tokens=1,* delims==" %%A in ("%TUNNEL_ENV%") do (
     set "KEY=%%~A"
     set "VAL=%%~B"
@@ -94,13 +105,8 @@ if not defined CLOUDFLARED_EXE (
     )
 )
 
-rem Stop any existing Downlodly local servers so 127.0.0.1:8000 starts with tunnel env
+rem Stop any existing Downlodly local servers / tunnels so 127.0.0.1:8000 starts clean
 call "%SCRIPTS_DIR%\stop-downlodly.bat" quiet
-if exist "%BACKEND_PID_FILE%" (
-    set /p OLD_BE_PID=<"%BACKEND_PID_FILE%"
-    if defined OLD_BE_PID taskkill /PID !OLD_BE_PID! /T /F >nul 2>&1
-    del /q "%BACKEND_PID_FILE%" >nul 2>&1
-)
 
 echo.
 echo Starting local Downlodly FastAPI backend on http://127.0.0.1:8000 ...
@@ -119,34 +125,18 @@ if errorlevel 1 (
 )
 
 echo [OK] Local FastAPI backend is healthy on http://127.0.0.1:8000
-echo Starting Cloudflare Tunnel... Press Ctrl+C to stop both tunnel and backend.
 echo.
 
-powershell -NoProfile -ExecutionPolicy Bypass -Command ^
-    "$announced = $false;" ^
-    "& '%CLOUDFLARED_EXE%' tunnel --url http://127.0.0.1:8000 2>&1 | ForEach-Object {" ^
-    "  $line = $_.ToString();" ^
-    "  Write-Host $line;" ^
-    "  if (-not $announced -and $line -match '(https://[a-zA-Z0-9-]+\.trycloudflare\.com)') {" ^
-    "    $announced = $true;" ^
-    "    $u = $Matches[1];" ^
-    "    Write-Host '';" ^
-    "    Write-Host '============================================================' -ForegroundColor Green;" ^
-    "    Write-Host ('  TUNNEL URL READY: ' + $u) -ForegroundColor Green;" ^
-    "    Write-Host '============================================================' -ForegroundColor Green;" ^
-    "    Write-Host '  Paste this into Vercel DOWNLODLY_API_URL (Production), or run:';" ^
-    "    Write-Host ('    cd frontend && npx vercel env rm DOWNLODLY_API_URL production -y && echo ' + $u + ' | npx vercel env add DOWNLODLY_API_URL production && npx vercel --prod');" ^
-    "    Write-Host '============================================================' -ForegroundColor Green;" ^
-    "    Write-Host '';" ^
-    "  }" ^
-    "}"
+powershell -NoProfile -ExecutionPolicy Bypass -File "%SCRIPTS_DIR%\tunnel-sync.ps1" ^
+    -CloudflaredExe "%CLOUDFLARED_EXE%" ^
+    -FrontendDir "%FRONTEND_DIR%" ^
+    -TunnelLog "%TUNNEL_LOG%" ^
+    -TunnelErr "%TUNNEL_ERR%" ^
+    -TunnelPidFile "%TUNNEL_PID_FILE%" ^
+    -SharedSecret "%DOWNLODLY_SHARED_SECRET%"
 
 :cleanup
 echo.
-echo Stopping local tunnel backend...
-if exist "%BACKEND_PID_FILE%" (
-    set /p BE_PID=<"%BACKEND_PID_FILE%"
-    if defined BE_PID taskkill /PID !BE_PID! /T /F >nul 2>&1
-    del /q "%BACKEND_PID_FILE%" >nul 2>&1
-)
+echo Stopping local tunnel and backend...
+call "%SCRIPTS_DIR%\stop-downlodly.bat" quiet
 exit /b 0
