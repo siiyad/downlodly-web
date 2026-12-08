@@ -38,7 +38,7 @@ class Settings(BaseSettings):
     job_ttl_seconds: int = 120
     max_playlist_items: int = 50
     max_filesize_mb: int = 1800
-    probe_timeout_seconds: int = 24
+    probe_timeout_seconds: int = 45
     job_timeout_seconds: int = 1800
     upstream_proxy: str | None = None
 

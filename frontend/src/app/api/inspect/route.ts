@@ -43,7 +43,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
           include_playlist: parsed.include_playlist !== false,
         }),
         cache: "no-store",
-        timeoutMs: 26000,
+        timeoutMs: 48000,
         retryDelayMs: 2000,
         externalSignal: request.signal,
       },

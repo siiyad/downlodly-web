@@ -696,7 +696,7 @@ def _sync_probe(
         "skip_download": True,
         "extract_flat": "in_playlist" if include_playlist else False,
         "noplaylist": not include_playlist,
-        "socket_timeout": 10,
+        "socket_timeout": 8,
         "retries": 0,
         "extractor_retries": 0,
         "playlistend": settings.max_playlist_items,
