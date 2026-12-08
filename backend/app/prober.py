@@ -696,8 +696,8 @@ def _sync_probe(
         "skip_download": True,
         "extract_flat": "in_playlist" if include_playlist else False,
         "noplaylist": not include_playlist,
-        "socket_timeout": 20,
-        "retries": 1,
+        "socket_timeout": 10,
+        "retries": 0,
         "extractor_retries": 0,
         "playlistend": settings.max_playlist_items,
         "ignoreerrors": False,
@@ -827,7 +827,12 @@ async def probe_media_url(
 ) -> ProbeResponse:
     """Validate URL for SSRF safety and probe media metadata asynchronously."""
     safe_url = validate_external_url(url)
-    return await asyncio.wait_for(
-        asyncio.to_thread(_sync_probe, safe_url, include_playlist, settings, cookies_txt),
-        timeout=settings.probe_timeout_seconds,
-    )
+    try:
+        return await asyncio.wait_for(
+            asyncio.to_thread(_sync_probe, safe_url, include_playlist, settings, cookies_txt),
+            timeout=settings.probe_timeout_seconds,
+        )
+    except (asyncio.TimeoutError, TimeoutError) as exc:
+        raise ProbeError.from_classified(
+            classify_media_error("timed out", context="inspect")
+        ) from exc

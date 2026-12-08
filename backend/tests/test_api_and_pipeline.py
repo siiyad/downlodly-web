@@ -1157,3 +1157,33 @@ def test_player_response_failure_fallback_ipv4_and_health_log_filter(tmp_path: P
     assert log_filter.filter(health_ok) is False
     assert log_filter.filter(health_err) is True
     assert log_filter.filter(probe_ok) is True
+
+
+def test_probe_timeout_returns_structured_504_instead_of_500(tmp_path: Path) -> None:
+    """Verify probe timeouts map cleanly to UPSTREAM_TIMEOUT (504) with zero traceback leakage."""
+    settings = Settings(data_dir=tmp_path, probe_timeout_seconds=1)
+    app = create_app(settings)
+
+    class SlowYDL:
+        def __init__(self, _opts):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def extract_info(self, _url, download=False):
+            time.sleep(2.0)
+            return {"title": "Too Late", "formats": []}
+
+    with TestClient(app) as client:
+        with (
+            patch("app.security.socket.getaddrinfo", return_value=[(2, 1, 6, "", ("93.184.216.34", 443))]),
+            patch("app.prober.fetch_safe_head_sync", side_effect=RuntimeError("skip")),
+            patch("app.prober.yt_dlp.YoutubeDL", SlowYDL),
+        ):
+            res = client.post("/api/probe", json={"url": "https://example.com/slow"})
+            assert res.status_code == 504
+            assert res.json()["error"]["code"] == "UPSTREAM_TIMEOUT"

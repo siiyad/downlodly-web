@@ -21,7 +21,7 @@ if command -v deno >/dev/null 2>&1 && [ -f /opt/bgutil-pot/src/main.ts ]; then
     POT_PID=$!
 
     i=0
-    while [ "$i" -lt 20 ]; do
+    while [ "$i" -lt 30 ]; do
         if curl -fsS "${POT_URL}" >/dev/null 2>&1; then
             POT_STATUS="ready"
             break
