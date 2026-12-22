@@ -5,19 +5,45 @@ export type BackendTarget = "p" | "f";
 const JOB_ID_RE = /^[a-f0-9]{12,32}$/;
 const RETRYABLE_STATUSES = new Set([502, 503, 504]);
 const FAILOVER_STATUSES = new Set([502, 503, 504, 520, 521, 522, 523, 524, 530]);
-const PRIMARY_CONNECT_TIMEOUT_MS = 3500;
+const PRIMARY_CONNECT_TIMEOUT_MS = 3000;
+const PRIMARY_HEALTH_CACHE_TTL_MS = 10_000;
+
+interface PrimaryHealthCacheEntry {
+  primaryBase: string;
+  reachable: boolean;
+  expiresAt: number;
+}
+
+let primaryHealthCache: PrimaryHealthCacheEntry | null = null;
+let inFlightHealthCheck: {
+  primaryBase: string;
+  promise: Promise<boolean>;
+} | null = null;
+
+function readCleanEnv(name: string): string {
+  const raw = process.env[name];
+  if (!raw) return "";
+  return raw.replace(/[\r\n]+/g, "").trim();
+}
+
+function setPrimaryHealthCache(primaryBase: string, reachable: boolean): void {
+  primaryHealthCache = {
+    primaryBase,
+    reachable,
+    expiresAt: Date.now() + PRIMARY_HEALTH_CACHE_TTL_MS,
+  };
+}
 
 export function getSharedSecretHeader(): string | null {
-  const val = process.env.DOWNLODLY_SHARED_SECRET?.trim();
-  return val || null;
+  return readCleanEnv("DOWNLODLY_SHARED_SECRET") || null;
 }
 
 export function getPrimaryBackendUrl(): string {
-  const raw = process.env.DOWNLODLY_API_URL?.trim();
+  const raw = readCleanEnv("DOWNLODLY_API_URL");
   if (raw) {
     return raw.replace(/\/+$/, "");
   }
-  const fallback = process.env.DOWNLODLY_FALLBACK_API_URL?.trim();
+  const fallback = readCleanEnv("DOWNLODLY_FALLBACK_API_URL");
   if (fallback) {
     return fallback.replace(/\/+$/, "");
   }
@@ -28,7 +54,7 @@ export function getPrimaryBackendUrl(): string {
 }
 
 export function getFallbackBackendUrl(): string | null {
-  const rawFallback = process.env.DOWNLODLY_FALLBACK_API_URL?.trim();
+  const rawFallback = readCleanEnv("DOWNLODLY_FALLBACK_API_URL");
   if (!rawFallback) return null;
   const normalizedFallback = rawFallback.replace(/\/+$/, "");
   const primary = getPrimaryBackendUrl();
@@ -253,21 +279,68 @@ async function probePrimaryReachable(
   connectTimeoutMs: number,
   externalSignal?: AbortSignal,
 ): Promise<boolean> {
-  try {
-    const res = await fetchWithTimeout(`${primaryBaseUrl}/api/health`, {
-      method: "GET",
-      cache: "no-store",
-      timeoutMs: connectTimeoutMs,
-      externalSignal,
-    });
-    await res.body?.cancel().catch(() => undefined);
-    return res.ok;
-  } catch (err) {
-    if (externalSignal?.aborted) {
-      throw err;
-    }
-    return false;
+  if (externalSignal?.aborted) {
+    throw new DOMException("Aborted", "AbortError");
   }
+
+  if (
+    primaryHealthCache &&
+    primaryHealthCache.primaryBase === primaryBaseUrl &&
+    Date.now() < primaryHealthCache.expiresAt
+  ) {
+    return primaryHealthCache.reachable;
+  }
+
+  let entry =
+    inFlightHealthCheck && inFlightHealthCheck.primaryBase === primaryBaseUrl
+      ? inFlightHealthCheck
+      : null;
+
+  if (!entry) {
+    const promise = (async () => {
+      try {
+        const res = await fetchWithTimeout(`${primaryBaseUrl}/api/health`, {
+          method: "GET",
+          cache: "no-store",
+          timeoutMs: connectTimeoutMs,
+        });
+        await res.body?.cancel().catch(() => undefined);
+        const ok = res.ok;
+        setPrimaryHealthCache(primaryBaseUrl, ok);
+        return ok;
+      } catch {
+        setPrimaryHealthCache(primaryBaseUrl, false);
+        return false;
+      }
+    })();
+    entry = { primaryBase: primaryBaseUrl, promise };
+    const createdEntry = entry;
+    inFlightHealthCheck = createdEntry;
+    void promise.finally(() => {
+      if (inFlightHealthCheck === createdEntry) {
+        inFlightHealthCheck = null;
+      }
+    });
+  }
+
+  if (!externalSignal) {
+    return await entry.promise;
+  }
+
+  return await new Promise<boolean>((resolve, reject) => {
+    const onAbort = () => reject(new DOMException("Aborted", "AbortError"));
+    externalSignal.addEventListener("abort", onAbort, { once: true });
+    entry.promise.then(
+      (ok) => {
+        externalSignal.removeEventListener("abort", onAbort);
+        resolve(ok);
+      },
+      (err) => {
+        externalSignal.removeEventListener("abort", onAbort);
+        reject(err);
+      },
+    );
+  });
 }
 
 export async function fetchBackendWithFailover(
@@ -299,21 +372,16 @@ export async function fetchBackendWithFailover(
     return { response, target: "p" };
   }
 
-  // When a fallback backend exists, probe Primary quickly (3.5s) before sending heavy requests,
-  // or send /api/health directly with the 3.5s connect timeout.
-  let primaryAlive = true;
-  if (normalizedPath !== "/api/health") {
-    primaryAlive = await probePrimaryReachable(
-      primaryBase,
-      connectTimeoutMs,
-      externalSignal,
-    );
-  }
+  // Separate reachability detection (fast 3s /api/health preflight, cached 10s in memory)
+  // from request execution so healthy Primary probes keep their full operational timeout.
+  const isHealthCheck = normalizedPath === "/api/health";
+  const primaryAlive = isHealthCheck
+    ? true
+    : await probePrimaryReachable(primaryBase, connectTimeoutMs, externalSignal);
 
   if (primaryAlive) {
     try {
-      const primaryTimeout =
-        normalizedPath === "/api/health" ? connectTimeoutMs : timeoutMs;
+      const primaryTimeout = isHealthCheck ? connectTimeoutMs : timeoutMs;
       const primaryRes = await fetchWithTimeout(
         `${primaryBase}${normalizedPath}`,
         {
@@ -323,13 +391,20 @@ export async function fetchBackendWithFailover(
         },
       );
       if (!shouldFailoverResponse(primaryRes)) {
+        if (!isHealthCheck || primaryRes.ok) {
+          setPrimaryHealthCache(primaryBase, true);
+        } else {
+          setPrimaryHealthCache(primaryBase, false);
+        }
         return { response: primaryRes, target: "p" };
       }
+      setPrimaryHealthCache(primaryBase, false);
       await primaryRes.body?.cancel().catch(() => undefined);
     } catch (err) {
       if (externalSignal?.aborted) {
         throw err;
       }
+      setPrimaryHealthCache(primaryBase, false);
     }
   }
 

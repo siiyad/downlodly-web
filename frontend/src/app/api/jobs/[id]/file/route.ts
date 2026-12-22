@@ -45,7 +45,7 @@ export async function GET(
         method: "GET",
         headers: forwardHeaders,
         cache: "no-store",
-        timeoutMs: 30000,
+        timeoutMs: 300000,
         retryDelayMs: 1500,
         externalSignal: request.signal,
       },

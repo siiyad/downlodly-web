@@ -305,7 +305,7 @@ try {
         }
         $content = Read-LogText -Paths @($TunnelErr, $TunnelLog)
         if ($content -match '(https://[a-zA-Z0-9-]+\.trycloudflare\.com)') {
-            $tunnelUrl = $Matches[1]
+            $tunnelUrl = ($Matches[1] -replace '[\r\n]+', '').Trim().TrimEnd('/')
             break
         }
         Start-Sleep -Milliseconds 500
@@ -481,15 +481,18 @@ try {
     Write-Host ""
     Write-Host "Syncing Vercel Production primary backend (DOWNLODLY_API_URL only; fallback URL remains intact)..." -ForegroundColor Cyan
 
+    $cleanTunnelUrl = ($tunnelUrl -replace '[\r\n]+', '').Trim().TrimEnd('/')
+    $cleanSharedSecret = ($SharedSecret -replace '[\r\n]+', '').Trim()
+
     Push-Location $FrontendDir
     try {
-        & npx vercel env add DOWNLODLY_API_URL --environment production --value $tunnelUrl --force --yes
+        & npx vercel env add DOWNLODLY_API_URL --environment production --value $cleanTunnelUrl --force --yes
         if ($LASTEXITCODE -ne 0) {
             throw "Failed to update DOWNLODLY_API_URL in Vercel Production."
         }
 
-        if ($SharedSecret) {
-            & npx vercel env add DOWNLODLY_SHARED_SECRET --environment production --value $SharedSecret --force --yes
+        if ($cleanSharedSecret) {
+            & npx vercel env add DOWNLODLY_SHARED_SECRET --environment production --value $cleanSharedSecret --force --yes
             if ($LASTEXITCODE -ne 0) {
                 throw "Failed to update DOWNLODLY_SHARED_SECRET in Vercel Production."
             }

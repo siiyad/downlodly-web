@@ -45,7 +45,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(sanitizedBody),
         cache: "no-store",
-        timeoutMs: 22000,
+        timeoutMs: 45000,
         retryDelayMs: 2000,
         externalSignal: request.signal,
       },

@@ -114,14 +114,14 @@ function AudioIcon() {
 }
 
 const PLATFORMS = [
-  { id: "youtube", label: "YouTube", icon: <YouTubeIcon /> },
-  { id: "instagram", label: "Instagram", icon: <InstagramIcon /> },
-  { id: "pinterest", label: "Pinterest", icon: <PinterestIcon /> },
-  { id: "tiktok", label: "TikTok", icon: <TikTokIcon /> },
-  { id: "x", label: "X", icon: <XIcon /> },
-  { id: "vimeo", label: "Vimeo", icon: <VimeoIcon /> },
-  { id: "facebook", label: "Facebook", icon: <FacebookIcon /> },
-  { id: "audio", label: "MP3 / Audio", icon: <AudioIcon /> },
+  { id: "youtube", label: "YouTube", icon: <YouTubeIcon />, iconOnly: false },
+  { id: "instagram", label: "Instagram", icon: <InstagramIcon />, iconOnly: false },
+  { id: "pinterest", label: "Pinterest", icon: <PinterestIcon />, iconOnly: false },
+  { id: "tiktok", label: "TikTok", icon: <TikTokIcon />, iconOnly: false },
+  { id: "x", label: "X (Twitter)", icon: <XIcon />, iconOnly: true },
+  { id: "vimeo", label: "Vimeo", icon: <VimeoIcon />, iconOnly: false },
+  { id: "facebook", label: "Facebook", icon: <FacebookIcon />, iconOnly: false },
+  { id: "audio", label: "MP3 / Audio", icon: <AudioIcon />, iconOnly: false },
 ] as const;
 
 export function PlatformLogoStrip() {
@@ -133,12 +133,17 @@ export function PlatformLogoStrip() {
       {PLATFORMS.map((platform) => (
         <li
           key={platform.id}
-          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full bg-white border border-slate-200/80 text-xs font-medium text-[#334155] whitespace-nowrap select-none hover:-translate-y-0.5 hover:border-slate-300 hover:bg-slate-50/80 motion-reduce:hover:translate-y-0 transition-[transform,border-color,background-color] duration-150"
+          title={platform.iconOnly ? platform.label : undefined}
+          className={`inline-flex items-center justify-center min-h-[30px] rounded-full bg-white border border-slate-200/80 text-xs font-medium text-[#334155] whitespace-nowrap select-none hover:-translate-y-0.5 hover:border-slate-300 hover:bg-slate-50/80 motion-reduce:hover:translate-y-0 transition-[transform,border-color,background-color] duration-150 ${
+            platform.iconOnly ? "w-[30px] p-0" : "gap-1.5 px-2.5 py-1.5"
+          }`}
         >
           <span className="shrink-0 flex items-center justify-center">
             {platform.icon}
           </span>
-          <span>{platform.label}</span>
+          <span className={platform.iconOnly ? "sr-only" : undefined}>
+            {platform.label}
+          </span>
         </li>
       ))}
     </ul>
