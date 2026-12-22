@@ -128,14 +128,14 @@ export function PlatformLogoStrip() {
   return (
     <ul
       aria-label="Supported platforms"
-      className="flex flex-wrap md:flex-nowrap items-center justify-center gap-1.5 sm:gap-2 pt-0.5 list-none m-0 p-0"
+      className="flex flex-wrap items-center justify-center gap-1.5 pt-0.5 list-none m-0 p-0"
     >
       {PLATFORMS.map((platform) => (
         <li
           key={platform.id}
           title={platform.iconOnly ? platform.label : undefined}
-          className={`inline-flex items-center justify-center min-h-[30px] rounded-full bg-white border border-slate-200/80 text-xs font-medium text-[#334155] whitespace-nowrap select-none hover:-translate-y-0.5 hover:border-slate-300 hover:bg-slate-50/80 motion-reduce:hover:translate-y-0 transition-[transform,border-color,background-color] duration-150 ${
-            platform.iconOnly ? "w-[30px] p-0" : "gap-1.5 px-2.5 py-1.5"
+          className={`inline-flex shrink-0 items-center justify-center h-[28px] rounded-full bg-white border border-slate-200/80 text-[11px] leading-none font-medium text-[#334155] whitespace-nowrap select-none hover:-translate-y-0.5 hover:border-slate-300 hover:bg-slate-50/80 motion-reduce:hover:translate-y-0 transition-[transform,border-color,background-color] duration-150 ${
+            platform.iconOnly ? "w-[28px] p-0" : "gap-1 px-2"
           }`}
         >
           <span className="shrink-0 flex items-center justify-center">
