@@ -117,6 +117,7 @@ if errorlevel 1 (
     exit /b 1
 )
 
+set "SYNC_ERR=1"
 powershell -NoProfile -ExecutionPolicy Bypass -Command "$ok = $false; for ($i = 0; $i -lt 30; $i++) { try { $r = Invoke-WebRequest -UseBasicParsing -Uri 'http://127.0.0.1:8000/api/health' -TimeoutSec 2; if ($r.StatusCode -eq 200) { $ok = $true; break } } catch {} Start-Sleep -Milliseconds 500 }; if (-not $ok) { exit 1 }"
 if errorlevel 1 (
     echo [ERROR] Backend did not become healthy on http://127.0.0.1:8000/api/health.
@@ -134,10 +135,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "%SCRIPTS_DIR%\tunnel-sync.p
     -TunnelLog "%TUNNEL_LOG%" ^
     -TunnelErr "%TUNNEL_ERR%" ^
     -TunnelPidFile "%TUNNEL_PID_FILE%" ^
-    -SharedSecret "%DOWNLODLY_SHARED_SECRET%"
+    -SharedSecret "%DOWNLODLY_SHARED_SECRET%" ^
+    -Protocol "http2"
+set "SYNC_ERR=%ERRORLEVEL%"
 
 :cleanup
 echo.
 echo Stopping local tunnel and backend...
 call "%SCRIPTS_DIR%\stop-downlodly.bat" quiet
-exit /b 0
+exit /b %SYNC_ERR%
