@@ -48,6 +48,28 @@ from app.streamer import build_content_disposition, handle_stream_download
 from app.ytdlp_helpers import resolve_binary
 
 _TICKET_DOWNLOAD_PATH_RE = re.compile(r"^/api/jobs/([a-f0-9]{12,32})/(download|file)$")
+_SERVE_UI_CSP = (
+    "default-src 'self'; "
+    "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob:; "
+    "style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' blob: data:; "
+    "media-src 'self' blob:; "
+    "font-src 'self' data:; "
+    "worker-src 'self' blob:; "
+    "connect-src 'self' http://127.0.0.1:* http://localhost:*; "
+    "object-src 'none'; "
+    "base-uri 'self'; "
+    "frame-ancestors 'none'; "
+    "form-action 'self'"
+)
+_SERVE_UI_SECURITY_HEADERS: tuple[tuple[str, str], ...] = (
+    ("X-Content-Type-Options", "nosniff"),
+    ("X-Frame-Options", "DENY"),
+    ("Referrer-Policy", "strict-origin-when-cross-origin"),
+    ("Permissions-Policy", "camera=(), microphone=(), geolocation=()"),
+    ("X-DNS-Prefetch-Control", "off"),
+    ("Content-Security-Policy", _SERVE_UI_CSP),
+)
 _BROWSER_UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
@@ -188,7 +210,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     allowed_origins,
                     request_private_network=request_pna,
                     preflight=True,
-                    helper_version=cfg.app_version,
                 )
                 return Response(status_code=204, headers=preflight_headers)
 
@@ -218,19 +239,27 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                             origin_header,
                             allowed_origins,
                             request_private_network=request_pna,
-                            helper_version=cfg.app_version,
                         ).items():
                             err.headers[k] = v
                         return err
 
             response = await call_next(request)
+            include_version = is_api and not is_health
             for k, v in build_local_cors_headers(
                 origin_header,
                 allowed_origins,
                 request_private_network=request_pna,
-                helper_version=cfg.app_version,
+                helper_version=cfg.app_version if include_version else None,
             ).items():
                 response.headers[k] = v
+            if cfg.ui_dir and not is_api and not is_health:
+                for k, v in _SERVE_UI_SECURITY_HEADERS:
+                    response.headers.setdefault(k, v)
+                if path.startswith("/media-engine/"):
+                    response.headers.setdefault(
+                        "Cache-Control",
+                        "public, max-age=31536000, immutable",
+                    )
             return response
 
     else:

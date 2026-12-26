@@ -169,10 +169,11 @@ def test_host_origin_cors_pna_and_pairing_gates(tmp_path: Path) -> None:
         assert "Origin" in good_opt.headers["vary"]
         assert "Access-Control-Request-Private-Network" in good_opt.headers["vary"]
 
-        # 4. Minimal unauthenticated /api/health
+        # 4. Minimal unauthenticated /api/health (no version/path/OS leaks)
         health = client.get("/api/health", headers={"Origin": _ALLOWED_ORIGIN})
         assert health.status_code == 200
         assert health.json() == {"status": "ok", "protocol": PROTOCOL_VERSION}
+        assert "x-helper-version" not in health.headers
         assert health.headers["access-control-allow-origin"] == _ALLOWED_ORIGIN
 
         # 5. Missing/invalid pairing token blocked on /api/info and /api/probe
@@ -593,6 +594,13 @@ def test_helper_served_static_ui_mount(tmp_path: Path) -> None:
         page = client.get("/")
         assert page.status_code == 200
         assert "Downlodly Local UI" in page.text
+        assert "x-helper-version" not in page.headers
+        assert page.headers["x-content-type-options"] == "nosniff"
+        assert page.headers["x-frame-options"] == "DENY"
+        assert page.headers["referrer-policy"] == "strict-origin-when-cross-origin"
+        assert "default-src 'self'" in page.headers["content-security-policy"]
+        assert "connect-src 'self' http://127.0.0.1:* http://localhost:*" in page.headers["content-security-policy"]
         health = client.get("/api/health")
         assert health.status_code == 200
         assert health.json() == {"status": "ok", "protocol": PROTOCOL_VERSION}
+        assert "x-helper-version" not in health.headers

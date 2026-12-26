@@ -165,8 +165,7 @@ export default function HomePage() {
   }, [helperMode]);
 
   useEffect(() => {
-    const timer = window.setTimeout(() => {
-      setHistoryItems(loadLocalHistory());
+    const syncPairingFromHash = () => {
       // Always strip any #helper_token fragment immediately; save only in helper mode.
       const fragment = consumePairingFragment();
       if (fragment.error) {
@@ -174,12 +173,28 @@ export default function HomePage() {
       } else if (fragment.saved) {
         setPairingError(null);
       }
-      if (helperMode) {
+      if (helperMode && fragment.found) {
         void runHelperCheck(Boolean(fragment.saved));
       }
+      return fragment;
+    };
+
+    const timer = window.setTimeout(() => {
+      setHistoryItems(loadLocalHistory());
+      const fragment = syncPairingFromHash();
+      if (helperMode && !fragment.found) {
+        void runHelperCheck(false);
+      }
     }, 0);
+
+    const onHashChange = () => {
+      syncPairingFromHash();
+    };
+    window.addEventListener("hashchange", onHashChange);
+
     return () => {
       window.clearTimeout(timer);
+      window.removeEventListener("hashchange", onHashChange);
       stopWakingTimer();
       stopSubscription();
       abortDirectStream();
