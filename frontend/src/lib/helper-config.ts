@@ -12,6 +12,66 @@ export const MAX_HELPER_PORT = 65535;
 export const REQUIRED_PROTOCOL_VERSION = 1;
 export const MAX_COOKIES_TXT_BYTES = 524288;
 
+export const DESKTOP_RELEASES_URL =
+  "https://github.com/siiyad/downlodly-web/releases/latest";
+export const DESKTOP_DEEP_LINK_URL = "downlodly://start";
+export const DESKTOP_PROMO_DISMISSED_KEY = "downlodly.desktopPromoDismissedAt";
+export const DESKTOP_PROMO_COOLDOWN_MS = 30 * 24 * 60 * 60 * 1000;
+
+export type DesktopOS = "windows" | "macos" | "linux" | "unknown";
+
+export function detectDesktopOS(): DesktopOS {
+  if (typeof navigator === "undefined") return "unknown";
+  const uaData = (
+    navigator as Navigator & { userAgentData?: { platform?: string } }
+  ).userAgentData;
+  const source = `${uaData?.platform ?? ""} ${navigator.platform ?? ""} ${
+    navigator.userAgent ?? ""
+  }`.toLowerCase();
+  if (source.includes("win")) return "windows";
+  if (source.includes("mac") || source.includes("darwin")) return "macos";
+  if (source.includes("linux") && !source.includes("android")) return "linux";
+  return "unknown";
+}
+
+export function getDesktopDownloadLabel(os: DesktopOS = detectDesktopOS()): string {
+  if (os === "windows") return "Download for Windows";
+  if (os === "macos") return "Download for macOS";
+  if (os === "linux") return "Download for Linux";
+  return "Download Desktop App";
+}
+
+export function isDesktopPromoDismissed(nowMs = Date.now()): boolean {
+  if (typeof window === "undefined") return true;
+  try {
+    const raw = window.localStorage.getItem(DESKTOP_PROMO_DISMISSED_KEY);
+    if (!raw) return false;
+    const timestamp = Number(raw);
+    if (!Number.isFinite(timestamp) || timestamp <= 0) return false;
+    return nowMs - timestamp < DESKTOP_PROMO_COOLDOWN_MS;
+  } catch {
+    return false;
+  }
+}
+
+export function dismissDesktopPromo(nowMs = Date.now()): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(DESKTOP_PROMO_DISMISSED_KEY, String(nowMs));
+  } catch {
+    // Ignore storage errors (e.g., restricted private mode)
+  }
+}
+
+export function shouldShowDesktopPromo(): boolean {
+  if (!isHelperMode() || typeof window === "undefined") return false;
+  if (isSameOriginHelperLocation(window.location)) return false;
+  if (window.location.hash.includes("helper_token=")) return false;
+  if (loadHelperPairing()) return false;
+  if (isDesktopPromoDismissed()) return false;
+  return true;
+}
+
 const HELPER_STORAGE_KEY = "downlodly.helper.v1";
 const HELPER_TOKEN_RE = /^[A-Za-z0-9_-]{32,256}$/;
 const STRICT_DIGITS_RE = /^\d+$/;

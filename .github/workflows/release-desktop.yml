@@ -1,0 +1,215 @@
+name: Release Downlodly Desktop (Tauri v2)
+
+on:
+  push:
+    tags:
+      - "desktop-v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build (${{ matrix.label }})
+    runs-on: ${{ matrix.platform }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: windows-x64
+            platform: windows-latest
+            target: x86_64-pc-windows-msvc
+            bundles: msi,nsis
+          - label: macos-arm64
+            platform: macos-latest
+            target: aarch64-apple-darwin
+            bundles: dmg
+          - label: macos-x64
+            platform: macos-latest
+            target: x86_64-apple-darwin
+            bundles: dmg
+          - label: linux-x64
+            platform: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            bundles: appimage,deb
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify desktop tag matches tauri.conf.json version
+        if: startsWith(github.ref, 'refs/tags/desktop-v')
+        shell: bash
+        env:
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          EXPECTED="${REF_NAME#desktop-v}"
+          ACTUAL="$(node -p "require('./desktop/src-tauri/tauri.conf.json').version")"
+          if [ "$ACTUAL" != "$EXPECTED" ]; then
+            echo "Tag ${REF_NAME} (${EXPECTED}) does not match tauri.conf.json version (${ACTUAL})"
+            exit 1
+          fi
+          echo "Verified desktop version match: ${ACTUAL}"
+
+      - name: Install Linux system dependencies
+        if: matrix.platform == 'ubuntu-22.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf xdg-utils
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Build static web UI for same-origin bundling
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build:static
+
+      - name: Stage static UI into Tauri resources
+        shell: bash
+        run: |
+          mkdir -p desktop/src-tauri/resources/ui
+          rm -rf desktop/src-tauri/resources/ui/*
+          cp -R frontend/out/. desktop/src-tauri/resources/ui/
+
+      - name: Set up Python and uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Build pure-Python downlodly-helper wheel
+        shell: bash
+        run: |
+          mkdir -p desktop/src-tauri/resources/wheels
+          rm -rf desktop/src-tauri/resources/wheels/*
+          uv build backend --wheel --out-dir desktop/src-tauri/resources/wheels
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Rust build cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "./desktop/src-tauri -> target"
+
+      - name: Optional Windows code signing setup
+        if: matrix.platform == 'windows-latest'
+        id: win-sign
+        shell: pwsh
+        env:
+          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:WINDOWS_CERTIFICATE) -or [string]::IsNullOrWhiteSpace($env:WINDOWS_CERTIFICATE_PASSWORD)) {
+            Write-Host "Windows signing secrets not configured; building unsigned installer."
+            Add-Content -Path $env:GITHUB_OUTPUT -Value "signed=false"
+            exit 0
+          }
+          New-Item -ItemType Directory -Force -Path certificate | Out-Null
+          Set-Content -Path certificate/cert.b64 -Value $env:WINDOWS_CERTIFICATE
+          certutil -decode certificate/cert.b64 certificate/cert.pfx | Out-Null
+          Remove-Item certificate/cert.b64 -Force
+          $pwd = ConvertTo-SecureString -String $env:WINDOWS_CERTIFICATE_PASSWORD -Force -AsPlainText
+          $cert = Import-PfxCertificate -FilePath certificate/cert.pfx -CertStoreLocation Cert:\CurrentUser\My -Password $pwd
+          $override = @{
+            bundle = @{
+              windows = @{
+                certificateThumbprint = $cert.Thumbprint
+                digestAlgorithm = "sha256"
+                timestampUrl = "http://timestamp.digicert.com"
+              }
+            }
+          } | ConvertTo-Json -Depth 5
+          Set-Content -Path desktop/src-tauri/tauri.sign.conf.json -Value $override
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "signed=true"
+
+      - name: Optional macOS code signing setup
+        if: matrix.platform == 'macos-latest'
+        shell: bash
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          if [ -z "${APPLE_CERTIFICATE}" ]; then
+            echo "macOS signing secrets not configured; building unsigned DMG."
+            exit 0
+          fi
+          for var in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
+            val="${!var}"
+            if [ -n "${val}" ]; then
+              echo "${var}=${val}" >> "${GITHUB_ENV}"
+            fi
+          done
+
+      - name: Build Tauri installers
+        working-directory: desktop
+        shell: bash
+        env:
+          WINDOWS_SIGNED: ${{ steps.win-sign.outputs.signed }}
+        run: |
+          EXTRA_ARGS=""
+          if [ "${WINDOWS_SIGNED}" = "true" ] && [ -f src-tauri/tauri.sign.conf.json ]; then
+            EXTRA_ARGS="--config src-tauri/tauri.sign.conf.json"
+          fi
+          npx --yes @tauri-apps/cli@2 build --target "${{ matrix.target }}" --bundles "${{ matrix.bundles }}" ${EXTRA_ARGS}
+
+      - name: Clean temporary signing override
+        if: always() && matrix.platform == 'windows-latest'
+        shell: pwsh
+        run: |
+          Remove-Item -Path desktop/src-tauri/tauri.sign.conf.json -Force -ErrorAction SilentlyContinue
+          Remove-Item -Path certificate -Recurse -Force -ErrorAction SilentlyContinue
+
+      - name: Collect installers for ${{ matrix.label }}
+        shell: bash
+        run: |
+          mkdir -p artifacts/${{ matrix.label }}
+          BUNDLE_DIR="desktop/src-tauri/target/${{ matrix.target }}/release/bundle"
+          find "${BUNDLE_DIR}" -maxdepth 2 -type f \( -name "*.msi" -o -name "*.exe" -o -name "*.dmg" -o -name "*.AppImage" -o -name "*.deb" \) -exec cp {} "artifacts/${{ matrix.label }}/" \;
+          ls -la "artifacts/${{ matrix.label }}"
+
+      - name: Upload platform artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-${{ matrix.label }}
+          path: artifacts/${{ matrix.label }}/*
+          if-no-files-found: error
+
+  release:
+    name: Create GitHub Release with SHA256SUMS.txt
+    runs-on: ubuntu-latest
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/desktop-v')
+    steps:
+      - name: Download all platform artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: desktop-*
+          merge-multiple: true
+          path: release-assets/
+
+      - name: Generate SHA256SUMS.txt
+        working-directory: release-assets
+        run: |
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release-assets/*
+          generate_release_notes: true
+          draft: false
+          prerelease: false

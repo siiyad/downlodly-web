@@ -2,6 +2,7 @@
 
 import dynamic from "next/dynamic";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { DesktopAppPromoModal } from "@/components/DesktopAppPromoModal";
 import { HelperSetupCard } from "@/components/HelperSetupCard";
 import { HistoryDrawer } from "@/components/HistoryDrawer";
 import { StreamIntake, type IntakeMode } from "@/components/StreamIntake";
@@ -37,6 +38,8 @@ import {
   checkHelperConnection,
   clearHelperPairing,
   consumePairingFragment,
+  dismissDesktopPromo,
+  shouldShowDesktopPromo,
 } from "@/lib/helper-config";
 import {
   clearLocalHistory,
@@ -78,6 +81,7 @@ export default function HomePage() {
     useState<HelperConnectionState>(INITIAL_HELPER_STATE);
   const [pairingError, setPairingError] = useState<string | null>(null);
   const [showHelperPrompt, setShowHelperPrompt] = useState(false);
+  const [showDesktopPromo, setShowDesktopPromo] = useState(false);
   // Memory-only cookies.txt state (never written to localStorage, history, or logs).
   const [cookiesTxt, setCookiesTxt] = useState("");
 
@@ -165,6 +169,7 @@ export default function HomePage() {
     setHelperState(next);
     if (next.status === "connected") {
       setShowHelperPrompt(false);
+      setShowDesktopPromo(false);
       setPairingError(null);
     }
     return next;
@@ -198,6 +203,9 @@ export default function HomePage() {
       setHistoryItems(loadLocalHistory());
       const fragment = syncPairingFromHash();
       if (helperMode && !fragment.found) {
+        if (shouldShowDesktopPromo()) {
+          setShowDesktopPromo(true);
+        }
         void runHelperCheck(false);
       }
     }, 0);
@@ -223,6 +231,11 @@ export default function HomePage() {
     stopSubscription,
     stopWakingTimer,
   ]);
+
+  const handleDismissDesktopPromo = useCallback(() => {
+    dismissDesktopPromo();
+    setShowDesktopPromo(false);
+  }, []);
 
   const handleDisconnectHelper = useCallback(() => {
     clearHelperPairing();
@@ -329,6 +342,7 @@ export default function HomePage() {
     setJobDeliveryMessage(null);
     setProbeError(null);
     setShowHelperPrompt(false);
+    setShowDesktopPromo(false);
     setSubmitError(null);
     setIsProbing(true);
     startWakingTimer();
@@ -817,6 +831,11 @@ export default function HomePage() {
         onClose={() => setHistoryOpen(false)}
         onRemoveItem={handleRemoveHistoryItem}
         onClearAll={handleClearHistory}
+      />
+
+      <DesktopAppPromoModal
+        isOpen={helperMode && showDesktopPromo && !showHelperSetup}
+        onDismiss={handleDismissDesktopPromo}
       />
     </div>
   );

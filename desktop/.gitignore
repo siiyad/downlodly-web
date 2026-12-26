@@ -1,0 +1,7 @@
+target/
+src-tauri/target/
+src-tauri/gen/
+src-tauri/resources/ui/*
+!src-tauri/resources/ui/.gitkeep
+src-tauri/resources/wheels/*
+!src-tauri/resources/wheels/.gitkeep

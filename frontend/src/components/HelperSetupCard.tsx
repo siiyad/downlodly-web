@@ -5,6 +5,7 @@ import {
   Check,
   ChevronDown,
   Copy,
+  Download,
   Info,
   RefreshCw,
   Upload,
@@ -12,6 +13,8 @@ import {
 } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import {
+  DESKTOP_DEEP_LINK_URL,
+  DESKTOP_RELEASES_URL,
   getHelperPairCommand,
   getHelperServeUiCommand,
   getHelperStartCommand,
@@ -187,39 +190,30 @@ export function HelperSetupCard({
         </button>
       </div>
 
-      <div className="flex flex-wrap items-center justify-between gap-2.5 pt-0.5">
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-          <button
-            type="button"
-            aria-expanded={setupOpen}
-            onClick={() => setSetupOpen((prev) => !prev)}
-            className="inline-flex items-center gap-1 text-xs font-medium text-[#2563eb] hover:text-[#1d4ed8] transition-colors duration-150 cursor-pointer"
-          >
-            <span>Setup instructions</span>
-            <ChevronDown
-              size={13}
-              aria-hidden="true"
-              className={`transition-transform duration-150 ${
-                setupOpen ? "rotate-180" : ""
-              }`}
-            />
-          </button>
+      <div className="flex flex-wrap items-center gap-2.5 pt-0.5">
+        <a
+          href={DESKTOP_RELEASES_URL}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="inline-flex items-center justify-center gap-1.5 min-h-[36px] px-4 rounded-lg bg-[#2563eb] hover:bg-[#1d4ed8] text-white text-xs font-semibold transition-colors duration-150 no-underline"
+        >
+          <Download size={14} aria-hidden="true" />
+          <span>Download Desktop App</span>
+        </a>
 
-          <button
-            type="button"
-            onClick={onSwitchToLocalFile}
-            className="inline-flex items-center gap-1.5 text-xs font-medium text-[#475569] hover:text-[#0f172a] transition-colors duration-150 cursor-pointer"
-          >
-            <Upload size={13} aria-hidden="true" />
-            <span>Use Local File</span>
-          </button>
-        </div>
+        <a
+          href={DESKTOP_DEEP_LINK_URL}
+          className="inline-flex items-center gap-1 min-h-[36px] px-2.5 rounded-lg text-xs font-medium text-[#2563eb] hover:text-[#1d4ed8] hover:bg-[#eff6ff] transition-colors duration-150 no-underline"
+        >
+          <span>Open installed app</span>
+          <ArrowUpRight size={13} aria-hidden="true" />
+        </a>
 
         <button
           type="button"
           disabled={isChecking}
           onClick={onRetry}
-          className="inline-flex items-center justify-center gap-1.5 min-h-[34px] px-3.5 rounded-lg border border-[#e2e8f0] bg-white hover:bg-[#f8fafc] disabled:opacity-60 text-xs font-semibold text-[#0f172a] transition-colors duration-150 cursor-pointer disabled:cursor-not-allowed"
+          className="ml-auto inline-flex items-center justify-center gap-1.5 min-h-[34px] px-3 rounded-lg border border-[#e2e8f0] bg-white hover:bg-[#f8fafc] disabled:opacity-60 text-xs font-medium text-[#0f172a] transition-colors duration-150 cursor-pointer disabled:cursor-not-allowed"
         >
           <RefreshCw
             size={12}
@@ -227,6 +221,33 @@ export function HelperSetupCard({
             className={isChecking ? "animate-spin" : ""}
           />
           <span>Try again</span>
+        </button>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2 pt-2 border-t border-[#e2e8f0]">
+        <button
+          type="button"
+          aria-expanded={setupOpen}
+          onClick={() => setSetupOpen((prev) => !prev)}
+          className="inline-flex items-center gap-1 text-xs font-medium text-[#475569] hover:text-[#0f172a] transition-colors duration-150 cursor-pointer"
+        >
+          <span>Setup instructions</span>
+          <ChevronDown
+            size={13}
+            aria-hidden="true"
+            className={`transition-transform duration-150 ${
+              setupOpen ? "rotate-180" : ""
+            }`}
+          />
+        </button>
+
+        <button
+          type="button"
+          onClick={onSwitchToLocalFile}
+          className="inline-flex items-center gap-1.5 text-xs font-medium text-[#475569] hover:text-[#0f172a] transition-colors duration-150 cursor-pointer"
+        >
+          <Upload size={13} aria-hidden="true" />
+          <span>Use Local File</span>
         </button>
       </div>
 
