@@ -37,6 +37,8 @@ from app.security import (
 from app.ytdlp_helpers import (
     SanitizedYtdlpLogger,
     build_base_ydl_opts,
+    build_exact_format_selector,
+    resolve_binary,
     should_retry_with_fallback_clients,
 )
 
@@ -293,7 +295,11 @@ async def stream_direct_passthrough(
         await resp.aclose()
         await client.aclose()
         if status in (403, 429):
-            classified = classify_media_error(f"HTTP Error {status}", context="download")
+            classified = classify_media_error(
+                f"HTTP Error {status}",
+                context="download",
+                local_mode=settings.local_mode,
+            )
             raise ProbeError.from_classified(classified)
         raise HTTPException(status_code=502, detail="Media source unavailable.")
 
@@ -368,12 +374,18 @@ def _resolve_stream_target_sync(
 
     is_audio = payload.kind == StreamDownloadKind.AUDIO or payload.container in _AUDIO_CONTAINERS
     fmt_id = (payload.format_id or "").strip()
-    if is_audio:
-        fmt_sel = fmt_id if fmt_id and fmt_id != "direct" and not fmt_id.startswith("ffprobe-") else "bestaudio/best"
-    elif fmt_id and fmt_id != "direct" and not fmt_id.startswith("ffprobe-"):
-        fmt_sel = f"{fmt_id}/best"
+    fmt_sel: Any
+    if fmt_id and fmt_id != "direct" and not fmt_id.startswith("ffprobe-"):
+        fmt_sel = build_exact_format_selector(
+            fmt_id,
+            is_audio=is_audio,
+            prefer_mp4=payload.container == ContainerFormat.MP4,
+            single_stream_only=True,
+        )
+    elif is_audio:
+        fmt_sel = "bestaudio/best"
     elif fmt_id.startswith("ffprobe-h") and fmt_id.removeprefix("ffprobe-h").isdigit():
-        h = fmt_id.removeprefix("ffprobe-h")
+        h = int(fmt_id.removeprefix("ffprobe-h"))
         fmt_sel = f"best[height<={h}]/best"
     else:
         fmt_sel = "best"
@@ -414,7 +426,9 @@ def _resolve_stream_target_sync(
                 raise
             info = _run_resolve(fallback_clients=True)
     except yt_dlp.utils.DownloadError as exc:
-        raise ProbeError.from_classified(classify_media_error(exc, context="download")) from exc
+        raise ProbeError.from_classified(
+            classify_media_error(exc, context="download", local_mode=settings.local_mode)
+        ) from exc
 
     if not isinstance(info, dict):
         raise HTTPException(status_code=422, detail="Could not resolve playable media stream.")
@@ -448,7 +462,7 @@ def _build_ffmpeg_pipe_cmd(
     http_headers: dict[str, str],
     payload: StreamDownloadRequest,
 ) -> tuple[list[str], str, str]:
-    cmd: list[str] = ["ffmpeg", "-y", "-nostdin", "-hide_banner", "-loglevel", "error"]
+    cmd: list[str] = [resolve_binary("ffmpeg"), "-y", "-nostdin", "-hide_banner", "-loglevel", "error"]
 
     ua = http_headers.get("User-Agent")
     if ua:

@@ -4,27 +4,44 @@ services:
       context: ./backend
       dockerfile: Dockerfile
     container_name: downlodly-backend
+    # Strictly bind to IPv4 loopback (never 0.0.0.0).
+    # Note: port changed from 8000:7860 to 127.0.0.1:17860:17860 to match the
+    # standard local-helper port and prevent accidental LAN exposure.
     ports:
-      - "8000:7860"
+      - "127.0.0.1:17860:17860"
     environment:
-      - PORT=7860
+      - PORT=17860
+      - DOWNLODLY_HELPER_PORT=17860
       - DOWNLODLY_DATA_DIR=/app/data
       - DOWNLODLY_CORS_ORIGINS=http://localhost:3000,http://127.0.0.1:3000
       - DOWNLODLY_MAX_CONCURRENT_JOBS=2
       - DOWNLODLY_JOB_TTL_SECONDS=120
+      # Default compose stack runs in OPTIONAL SELF-HOSTED PROXY MODE so the
+      # `frontend` service below works out of the box via http://backend:17860.
+      #
+      # To run this container strictly as a local loopback helper instead
+      # (for a hosted NEXT_PUBLIC_API_MODE=helper UI), uncomment the lines below
+      # and replace the token with a 32+ character secret:
+      # - DOWNLODLY_LOCAL_MODE=true
+      # - DOWNLODLY_PAIRING_TOKEN=replace-with-at-least-32-random-characters
+      # - DOWNLODLY_CORS_ORIGINS=https://downlodly.vercel.app
     volumes:
       - downlodly_data:/app/data
     restart: unless-stopped
 
+  # Optional self-hosted proxy frontend (docker compose up --build).
+  # In standard public-UI + local-helper mode, skip Docker and run
+  # `downlodly-helper start` directly on your host OS instead.
   frontend:
     build:
       context: ./frontend
       dockerfile: Dockerfile
     container_name: downlodly-frontend
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
     environment:
-      - DOWNLODLY_API_URL=http://backend:7860
+      - DOWNLODLY_API_URL=http://backend:17860
+      - NEXT_PUBLIC_API_MODE=proxy
     depends_on:
       - backend
     restart: unless-stopped

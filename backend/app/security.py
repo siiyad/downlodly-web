@@ -187,19 +187,112 @@ def safe_resolve_under(base_dir: Path, rel_path: str) -> Path:
     return candidate
 
 
-@contextmanager
-def temporary_cookies_file(cookies_txt: str | None) -> Iterator[Path | None]:
-    """Write Netscape cookies.txt to an ephemeral 0600 temp file and delete it in finally.
+_COOKIE_DOMAIN_FAMILIES: tuple[frozenset[str], ...] = (
+    frozenset({"youtube.com", "youtu.be", "google.com", "googleusercontent.com", "googlevideo.com", "ytimg.com"}),
+    frozenset({"x.com", "twitter.com", "twimg.com"}),
+    frozenset({"instagram.com", "facebook.com", "fb.com", "fb.watch", "cdninstagram.com", "fbcdn.net", "meta.com"}),
+    frozenset({"reddit.com", "redd.it", "redditmedia.com", "redditstatic.com"}),
+    frozenset({"tiktok.com", "tiktokcdn.com", "tiktokv.com", "vm.tiktok.com"}),
+    frozenset({"pinterest.com", "pin.it", "pinimg.com"}),
+    frozenset({"vimeo.com", "vimeocdn.com"}),
+    frozenset({"soundcloud.com", "sndcdn.com"}),
+)
 
-    Returns None when cookies_txt is empty/blank. Never logs or persists contents.
+_SECOND_LEVEL_PUBLIC_SUFFIXES = frozenset({"co", "com", "net", "org", "gov", "edu", "ac"})
+
+
+def _host_matches_domain(host: str, domain: str) -> bool:
+    h = host.strip().lower().lstrip(".")
+    d = domain.strip().lower().lstrip(".")
+    return bool(h and d and (h == d or h.endswith(f".{d}")))
+
+
+def _registrable_domain(hostname: str) -> str:
+    parts = [p for p in hostname.strip().lower().strip(".").split(".") if p]
+    if len(parts) <= 2:
+        return ".".join(parts)
+    if len(parts) >= 3 and len(parts[-1]) == 2 and parts[-2] in _SECOND_LEVEL_PUBLIC_SUFFIXES:
+        return ".".join(parts[-3:])
+    return ".".join(parts[-2:])
+
+
+def allowed_cookie_domains_for_url(url: str) -> frozenset[str]:
+    """Return allowed domain-family set so cross-domain auth cookies keep working safely."""
+    hostname = (urlparse(url).hostname or "").strip().lower().rstrip(".")
+    if not hostname:
+        return frozenset()
+    for family in _COOKIE_DOMAIN_FAMILIES:
+        if any(_host_matches_domain(hostname, domain) for domain in family):
+            return family
+    base = _registrable_domain(hostname)
+    return frozenset({base}) if base else frozenset({hostname})
+
+
+def filter_cookies_for_url(cookies_txt: str | None, target_url: str | None) -> str | None:
+    """Filter Netscape cookies.txt lines to the target URL's domain family.
+
+    Preserves #HttpOnly_ entries (which Netscape format marks with a leading #).
+    Returns None when no matching cookie lines remain.
     """
     cleaned = (cookies_txt or "").strip()
     if not cleaned:
+        return None
+    if not target_url:
+        return cleaned
+
+    allowed_domains = allowed_cookie_domains_for_url(target_url)
+    if not allowed_domains:
+        return None
+
+    normalized = cleaned.replace("\r\n", "\n").replace("\r", "\n")
+    kept_lines: list[str] = []
+    matched_cookie_count = 0
+
+    for line in normalized.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        is_http_only = stripped.startswith("#HttpOnly_")
+        if stripped.startswith("#") and not is_http_only:
+            continue
+        inspect_line = stripped[len("#HttpOnly_") :] if is_http_only else stripped
+        parts = inspect_line.split("\t")
+        if len(parts) < 7:
+            continue
+        cookie_domain = parts[0].strip().lower().lstrip(".")
+        if any(_host_matches_domain(cookie_domain, allowed) for allowed in allowed_domains):
+            kept_lines.append(stripped)
+            matched_cookie_count += 1
+
+    if matched_cookie_count == 0:
+        return None
+    return "# Netscape HTTP Cookie File\n" + "\n".join(kept_lines) + "\n"
+
+
+@contextmanager
+def temporary_cookies_file(
+    cookies_txt: str | None,
+    *,
+    target_url: str | None = None,
+) -> Iterator[Path | None]:
+    """Write Netscape cookies.txt to an ephemeral 0600 temp file and delete it in finally.
+
+    When *target_url* is supplied, only cookies matching that URL's domain family
+    are written. Returns None when empty or when no cookies match. Never logs or
+    persists contents.
+    """
+    raw = (cookies_txt or "").strip()
+    if not raw:
         yield None
         return
 
-    if len(cleaned) > 524_288:
+    if len(raw) > 524_288:
         raise ValueError("cookies.txt exceeds the 512 KB single-request limit.")
+
+    cleaned = filter_cookies_for_url(raw, target_url) if target_url else raw
+    if not cleaned:
+        yield None
+        return
 
     # Normalize CRLF -> LF so Netscape cookie parser accepts Windows uploads cleanly
     normalized = cleaned.replace("\r\n", "\n").replace("\r", "\n") + "\n"

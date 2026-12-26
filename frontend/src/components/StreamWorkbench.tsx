@@ -13,7 +13,16 @@ import {
   RotateCcw,
 } from "lucide-react";
 import { useMemo, useState, type FormEvent, type KeyboardEvent } from "react";
-import { getDownloadUrl, getSingleFileUrl, getThumbnailProxyUrl } from "@/lib/api";
+import { AuthenticatedThumb } from "@/components/AuthenticatedThumb";
+import {
+  buildTicketedDownloadUrl,
+  buildTicketedFileUrl,
+  getDownloadUrl,
+  getSingleFileUrl,
+  isDownloadTicketUsable,
+  isHelperMode,
+  triggerNativeDownload,
+} from "@/lib/api";
 import {
   FOLDER_PRESETS,
   extractSourceDomain,
@@ -22,6 +31,7 @@ import {
   formatSpeed,
 } from "@/lib/formatters";
 import {
+  saveJobViaLocalHelper,
   saveOutputsToLocalDirectory,
   supportsDirectoryPicker,
 } from "@/lib/fs-save";
@@ -29,6 +39,7 @@ import type {
   ContainerFormat,
   CreateJobRequest,
   DirectStreamState,
+  DownloadTicketResponse,
   ImageFormatOption,
   JobDeliveryStatus,
   JobMode,
@@ -43,6 +54,9 @@ interface StreamWorkbenchProps {
   probe: ProbeResponse | null;
   activeJob: JobRecord | null;
   activeJobToken?: string;
+  downloadTicket?: DownloadTicketResponse | null;
+  hasCookies?: boolean;
+  saveDirName?: string | null;
   jobDeliveryStatus: JobDeliveryStatus;
   jobDeliveryMessage: string | null;
   directStream: DirectStreamState | null;
@@ -55,6 +69,10 @@ interface StreamWorkbenchProps {
     payload: StreamDownloadRequest,
     meta: { title: string; container: string; formatLabel: string },
   ) => Promise<void>;
+  onRequestDownloadTicket?: (
+    jobId: string,
+    token?: string,
+  ) => Promise<DownloadTicketResponse | null>;
   onMarkJobSaved: (job: JobRecord) => void;
   onCancelDirectStream: () => void;
   onCancelJob: (jobId: string) => Promise<void>;
@@ -187,6 +205,9 @@ export function StreamWorkbench({
   probe,
   activeJob,
   activeJobToken,
+  downloadTicket,
+  hasCookies = false,
+  saveDirName,
   jobDeliveryStatus,
   jobDeliveryMessage,
   directStream,
@@ -196,11 +217,13 @@ export function StreamWorkbench({
   submitError,
   onStartTransfer,
   onStartStreamDownload,
+  onRequestDownloadTicket,
   onMarkJobSaved,
   onCancelDirectStream,
   onCancelJob,
   onResetJobView,
 }: StreamWorkbenchProps) {
+  const helperMode = isHelperMode();
   const isImageSource = probe?.source_type === "image";
   const isAudioSource = probe?.source_type === "audio";
 
@@ -366,6 +389,7 @@ export function StreamWorkbench({
         (idx, total, name) => {
           setFolderSaveNote(`Writing ${idx}/${total}: ${name}`);
         },
+        { jobToken: activeJobToken },
       );
       setFolderSaveNote(`Saved ${count} file(s) to selected folder.`);
     } catch (err) {
@@ -375,6 +399,50 @@ export function StreamWorkbench({
       }
       setFolderSaveNote(
         err instanceof Error ? err.message : "Could not write to folder.",
+      );
+    }
+  }
+
+  async function handleSaveToHelperDir(job: JobRecord) {
+    try {
+      setFolderSaveNote("Saving to local Downlodly folder...");
+      const saved = await saveJobViaLocalHelper(job.job_id, activeJobToken);
+      setFolderSaveNote(
+        `Saved ${saved.saved_count} file(s) to ${saved.directory_name}.`,
+      );
+      onMarkJobSaved(job);
+    } catch (err) {
+      setFolderSaveNote(
+        err instanceof Error ? err.message : "Could not save to local folder.",
+      );
+    }
+  }
+
+  async function handleHelperTicketDownload(
+    job: JobRecord,
+    opts: { bundleZip?: boolean; relPath?: string; filename: string },
+  ) {
+    try {
+      let ticket = downloadTicket;
+      if (!isDownloadTicketUsable(ticket) && onRequestDownloadTicket) {
+        ticket = await onRequestDownloadTicket(job.job_id, activeJobToken);
+      }
+      if (!ticket) {
+        setFolderSaveNote("Could not issue a download ticket. Please retry.");
+        return;
+      }
+      const url = opts.relPath
+        ? buildTicketedFileUrl(ticket, opts.relPath)
+        : buildTicketedDownloadUrl(ticket, Boolean(opts.bundleZip));
+      triggerNativeDownload(url, opts.filename);
+      if (!opts.relPath) {
+        onMarkJobSaved(job);
+      }
+    } catch (err) {
+      setFolderSaveNote(
+        err instanceof Error
+          ? err.message
+          : "Could not issue a download ticket. Please retry.",
       );
     }
   }
@@ -495,7 +563,9 @@ export function StreamWorkbench({
                 {streaming
                   ? "Streaming directly to your device..."
                   : completed
-                    ? "Saved directly to your device — zero files stored on our servers."
+                    ? helperMode
+                      ? "Saved directly to your device via your local helper."
+                      : "Saved directly to your device — zero files stored on our servers."
                     : cancelled
                       ? "Transfer cancelled."
                       : "Stream interrupted."}
@@ -704,16 +774,55 @@ export function StreamWorkbench({
                   const downloadFilename = bundleZip
                     ? `downlodly-${activeJob.job_id}.zip`
                     : activeJob.outputs[0]?.filename || `downlodly-${activeJob.job_id}`;
-                  const downloadHref = getDownloadUrl(
-                    activeJob.job_id,
-                    bundleZip,
-                    activeJobToken,
-                  );
-                  return (
+                  const usableTicket = helperMode && isDownloadTicketUsable(downloadTicket)
+                    ? downloadTicket
+                    : null;
+                  const downloadHref = helperMode
+                    ? usableTicket
+                      ? buildTicketedDownloadUrl(usableTicket, bundleZip)
+                      : undefined
+                    : getDownloadUrl(
+                        activeJob.job_id,
+                        bundleZip,
+                        activeJobToken,
+                      );
+                  return helperMode && !usableTicket ? (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void handleHelperTicketDownload(activeJob, {
+                          bundleZip,
+                          filename: downloadFilename,
+                        })
+                      }
+                      className="inline-flex items-center justify-center gap-2 min-h-[42px] px-5 rounded-xl bg-[#2563eb] hover:bg-[#1d4ed8] text-white text-sm font-semibold transition-colors duration-150 flex-1 sm:flex-initial cursor-pointer"
+                    >
+                      {bundleZip ? (
+                        <Archive size={16} aria-hidden="true" />
+                      ) : (
+                        <ArrowDownToLine size={16} aria-hidden="true" />
+                      )}
+                      <span>
+                        {bundleZip
+                          ? `Save Archive (${formatBytes(activeJob.zip_size_bytes)})`
+                          : "Save to Device"}
+                      </span>
+                    </button>
+                  ) : (
                     <a
                       href={downloadHref}
                       download={downloadFilename}
-                      onClick={() => onMarkJobSaved(activeJob)}
+                      onClick={(e) => {
+                        if (helperMode && !isDownloadTicketUsable(downloadTicket)) {
+                          e.preventDefault();
+                          void handleHelperTicketDownload(activeJob, {
+                            bundleZip,
+                            filename: downloadFilename,
+                          });
+                          return;
+                        }
+                        onMarkJobSaved(activeJob);
+                      }}
                       className="inline-flex items-center justify-center gap-2 min-h-[42px] px-5 rounded-xl bg-[#2563eb] hover:bg-[#1d4ed8] text-white text-sm font-semibold transition-colors duration-150 flex-1 sm:flex-initial cursor-pointer no-underline"
                     >
                       {bundleZip ? (
@@ -729,6 +838,17 @@ export function StreamWorkbench({
                     </a>
                   );
                 })() : null}
+
+                {helperMode && jobDeliveryStatus !== "expired" ? (
+                  <button
+                    type="button"
+                    onClick={() => void handleSaveToHelperDir(activeJob)}
+                    className="inline-flex items-center justify-center gap-2 min-h-[42px] px-4 rounded-xl bg-white border border-[#e2e8f0] hover:bg-[#f8fafc] text-sm font-medium text-[#0f172a] transition-colors duration-150 cursor-pointer"
+                  >
+                    <FolderOutput size={16} aria-hidden="true" />
+                    <span>Save to {saveDirName || "Downlodly"}</span>
+                  </button>
+                ) : null}
 
                 {canPickFolder &&
                 activeJob.outputs.length > 1 &&
@@ -764,27 +884,61 @@ export function StreamWorkbench({
               {activeJob.outputs.length > 1 &&
               jobDeliveryStatus !== "expired" ? (
                 <ul className="divide-y divide-[#e2e8f0] border-t border-[#e2e8f0] pt-1">
-                  {activeJob.outputs.map((out) => (
-                    <li
-                      key={out.relative_path}
-                      className="flex items-center justify-between gap-3 py-2 text-xs"
-                    >
-                      <span className="font-mono text-[#334155] truncate">
-                        {out.relative_path}
-                      </span>
-                      <a
-                        href={getSingleFileUrl(
-                          activeJob.job_id,
-                          out.relative_path,
-                          activeJobToken,
-                        )}
-                        download={out.filename}
-                        className="font-mono text-[#2563eb] hover:underline shrink-0 tabular-nums"
+                  {activeJob.outputs.map((out) => {
+                    const usableTicket =
+                      helperMode && isDownloadTicketUsable(downloadTicket)
+                        ? downloadTicket
+                        : null;
+                    return (
+                      <li
+                        key={out.relative_path}
+                        className="flex items-center justify-between gap-3 py-2 text-xs"
                       >
-                        {formatBytes(out.size_bytes)}
-                      </a>
-                    </li>
-                  ))}
+                        <span className="font-mono text-[#334155] truncate">
+                          {out.relative_path}
+                        </span>
+                        {helperMode && !usableTicket ? (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void handleHelperTicketDownload(activeJob, {
+                                relPath: out.relative_path,
+                                filename: out.filename,
+                              })
+                            }
+                            className="font-mono text-[#2563eb] hover:underline shrink-0 tabular-nums cursor-pointer"
+                          >
+                            {formatBytes(out.size_bytes)}
+                          </button>
+                        ) : (
+                          <a
+                            href={
+                              helperMode && usableTicket
+                                ? buildTicketedFileUrl(usableTicket, out.relative_path)
+                                : getSingleFileUrl(
+                                    activeJob.job_id,
+                                    out.relative_path,
+                                    activeJobToken,
+                                  )
+                            }
+                            download={out.filename}
+                            onClick={(e) => {
+                              if (helperMode && !isDownloadTicketUsable(downloadTicket)) {
+                                e.preventDefault();
+                                void handleHelperTicketDownload(activeJob, {
+                                  relPath: out.relative_path,
+                                  filename: out.filename,
+                                });
+                              }
+                            }}
+                            className="font-mono text-[#2563eb] hover:underline shrink-0 tabular-nums"
+                          >
+                            {formatBytes(out.size_bytes)}
+                          </a>
+                        )}
+                      </li>
+                    );
+                  })}
                 </ul>
               ) : null}
             </div>
@@ -870,8 +1024,14 @@ export function StreamWorkbench({
 
     const hasTrim = Boolean(clipStart.trim() || clipEnd.trim());
 
-    // 2. Mode A: Audio Extraction (direct zero-disk stream unless trimmed, playlist, or artwork embed requested)
-    if (mediaTab === "audio" && !isPlaylist && !hasTrim && !embedThumbnail) {
+    // 2. Mode A: Audio Extraction (direct zero-disk stream unless trimmed, playlist, artwork embed, or helper cookies requested)
+    if (
+      mediaTab === "audio" &&
+      !isPlaylist &&
+      !hasTrim &&
+      !embedThumbnail &&
+      !(helperMode && hasCookies)
+    ) {
       const streamKind =
         isAudioSource && directFormat && directFormat.ext === container
           ? "direct"
@@ -899,12 +1059,13 @@ export function StreamWorkbench({
       return;
     }
 
-    // 3. Mode A: Progressive Direct Video File / Public Direct CDN matching container (no trim/subtitles)
+    // 3. Mode A: Progressive Direct Video File / Public Direct CDN matching container (no trim/subtitles/helper cookies)
     const canStreamDirectVideo =
       mediaTab === "video" &&
       !isPlaylist &&
       !hasTrim &&
       !embedSubtitles &&
+      !(helperMode && hasCookies) &&
       ((directFormat &&
         directFormat.ext === container &&
         (!selectedFormatId || selectedFormatId === "direct")) ||
@@ -995,15 +1156,23 @@ export function StreamWorkbench({
             }`}
           >
             {previewUrl && !thumbFailed ? (
-              // eslint-disable-next-line @next/next/no-img-element
-              <img
-                src={getThumbnailProxyUrl(previewUrl)}
+              <AuthenticatedThumb
+                src={previewUrl}
                 alt={probe.title}
                 onError={() => setThumbFailed(true)}
                 className={
                   isImageSource
                     ? "max-w-full max-h-full object-contain rounded"
                     : "w-full h-full object-cover"
+                }
+                fallback={
+                  isImageSource ? (
+                    <ImageIcon size={24} aria-hidden="true" className="text-[#94a3b8]" />
+                  ) : isAudioSource ? (
+                    <Headphones size={24} aria-hidden="true" className="text-[#94a3b8]" />
+                  ) : (
+                    <Film size={24} aria-hidden="true" className="text-[#94a3b8]" />
+                  )
                 }
               />
             ) : isImageSource ? (
@@ -1716,7 +1885,9 @@ export function StreamWorkbench({
           </div>
 
           <p className="text-[11px] text-[#64748b] sm:text-right">
-            Direct one-time download — files are never stored on our servers.
+            {helperMode
+              ? "Processed locally on your device — saved straight from your helper."
+              : "Direct one-time download — files are never stored on our servers."}
           </p>
         </div>
       </form>

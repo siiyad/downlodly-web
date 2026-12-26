@@ -2,6 +2,7 @@
 
 import dynamic from "next/dynamic";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { HelperSetupCard } from "@/components/HelperSetupCard";
 import { HistoryDrawer } from "@/components/HistoryDrawer";
 import { StreamIntake, type IntakeMode } from "@/components/StreamIntake";
 import { StreamWorkbench } from "@/components/StreamWorkbench";
@@ -16,16 +17,27 @@ const LocalFileWorkbench = dynamic(
 );
 import {
   ApiClientError,
+  buildTicketedDownloadUrl,
   cancelJob,
   createJob,
   deleteJob,
   downloadOneTimeJobFile,
   getJob,
   inspectMediaUrl,
+  isDownloadTicketUsable,
+  isHelperMode,
   isMobileBrowser,
+  issueDownloadTicket,
   streamDirectDownload,
   subscribeJobEvents,
+  triggerNativeDownload,
 } from "@/lib/api";
+import {
+  DEFAULT_HELPER_PORT,
+  checkHelperConnection,
+  clearHelperPairing,
+  consumePairingFragment,
+} from "@/lib/helper-config";
 import {
   clearLocalHistory,
   loadLocalHistory,
@@ -35,6 +47,8 @@ import {
 import type {
   CreateJobRequest,
   DirectStreamState,
+  DownloadTicketResponse,
+  HelperConnectionState,
   JobDeliveryStatus,
   JobRecord,
   ProbeResponse,
@@ -42,11 +56,29 @@ import type {
   StructuredErrorDetail,
 } from "@/lib/types";
 
+const INITIAL_HELPER_STATE: HelperConnectionState = {
+  status: "idle",
+  port: DEFAULT_HELPER_PORT,
+  baseUrl: "",
+  sameOrigin: false,
+  info: null,
+  protocol: null,
+  message: null,
+};
+
 export default function HomePage() {
+  const helperMode = isHelperMode();
+
   const [historyOpen, setHistoryOpen] = useState(false);
   const [historyItems, setHistoryItems] = useState<JobRecord[]>([]);
   const [intakeMode, setIntakeMode] = useState<IntakeMode>("link");
   const [localFile, setLocalFile] = useState<File | null>(null);
+
+  const [helperState, setHelperState] =
+    useState<HelperConnectionState>(INITIAL_HELPER_STATE);
+  const [pairingError, setPairingError] = useState<string | null>(null);
+  // Memory-only cookies.txt state (never written to localStorage, history, or logs).
+  const [cookiesTxt, setCookiesTxt] = useState("");
 
   const [urlInput, setUrlInput] = useState("");
   const [isProbing, setIsProbing] = useState(false);
@@ -55,6 +87,9 @@ export default function HomePage() {
 
   const [activeJob, setActiveJob] = useState<JobRecord | null>(null);
   const [jobTokens, setJobTokens] = useState<Record<string, string>>({});
+  const [downloadTickets, setDownloadTickets] = useState<
+    Record<string, DownloadTicketResponse>
+  >({});
   const [jobDeliveryStatus, setJobDeliveryStatus] =
     useState<JobDeliveryStatus>("idle");
   const [jobDeliveryMessage, setJobDeliveryMessage] = useState<string | null>(
@@ -73,6 +108,16 @@ export default function HomePage() {
   const wakingTimerRef = useRef<number | null>(null);
   const consumedJobIdsRef = useRef<Set<string>>(new Set());
   const activeBlobUrlRef = useRef<string | null>(null);
+  const jobTokensRef = useRef<Record<string, string>>({});
+  const downloadTicketsRef = useRef<Record<string, DownloadTicketResponse>>({});
+
+  useEffect(() => {
+    jobTokensRef.current = jobTokens;
+  }, [jobTokens]);
+
+  useEffect(() => {
+    downloadTicketsRef.current = downloadTickets;
+  }, [downloadTickets]);
 
   const revokeActiveBlobUrl = useCallback(() => {
     if (activeBlobUrlRef.current) {
@@ -110,18 +155,81 @@ export default function HomePage() {
     }
   }, []);
 
+  const runHelperCheck = useCallback(async (userInitiated: boolean) => {
+    if (!helperMode) return;
+    if (userInitiated) {
+      setHelperState((prev) => ({ ...prev, status: "checking", message: null }));
+    }
+    const next = await checkHelperConnection({ userInitiated });
+    setHelperState(next);
+  }, [helperMode]);
+
   useEffect(() => {
+    const syncPairingFromHash = () => {
+      // Always strip any #helper_token fragment immediately; save only in helper mode.
+      const fragment = consumePairingFragment();
+      if (fragment.error) {
+        setPairingError(fragment.error);
+      } else if (fragment.saved) {
+        setPairingError(null);
+      }
+      if (helperMode && fragment.found) {
+        void runHelperCheck(Boolean(fragment.saved));
+      }
+      return fragment;
+    };
+
     const timer = window.setTimeout(() => {
       setHistoryItems(loadLocalHistory());
+      const fragment = syncPairingFromHash();
+      if (helperMode && !fragment.found) {
+        void runHelperCheck(false);
+      }
     }, 0);
+
+    const onHashChange = () => {
+      syncPairingFromHash();
+    };
+    window.addEventListener("hashchange", onHashChange);
+
     return () => {
       window.clearTimeout(timer);
+      window.removeEventListener("hashchange", onHashChange);
       stopWakingTimer();
       stopSubscription();
       abortDirectStream();
       revokeActiveBlobUrl();
     };
-  }, [abortDirectStream, revokeActiveBlobUrl, stopSubscription, stopWakingTimer]);
+  }, [
+    abortDirectStream,
+    helperMode,
+    revokeActiveBlobUrl,
+    runHelperCheck,
+    stopSubscription,
+    stopWakingTimer,
+  ]);
+
+  const handleDisconnectHelper = useCallback(() => {
+    clearHelperPairing();
+    setPairingError(null);
+    setCookiesTxt("");
+    setJobTokens({});
+    setDownloadTickets({});
+    void checkHelperConnection({ userInitiated: false, pairingOverride: null }).then(
+      (next) => setHelperState(next),
+    );
+  }, []);
+
+  const handleRequestDownloadTicket = useCallback(
+    async (jobId: string, token?: string): Promise<DownloadTicketResponse | null> => {
+      if (!helperMode) return null;
+      const effectiveToken = token ?? jobTokensRef.current[jobId];
+      const ticket = await issueDownloadTicket(jobId, effectiveToken);
+      setDownloadTickets((prev) => ({ ...prev, [jobId]: ticket }));
+      return ticket;
+    },
+    [helperMode],
+  );
 
   const deliverOneTimeJob = useCallback(async (job: JobRecord, token?: string) => {
     if (!job.outputs || job.outputs.length === 0) return;
@@ -133,13 +241,21 @@ export default function HomePage() {
       const fallback = bundleZip
         ? `downlodly-${job.job_id}.zip`
         : job.outputs[0]?.filename || `downlodly-${job.job_id}`;
-      await downloadOneTimeJobFile(job.job_id, {
+      const result = await downloadOneTimeJobFile(job.job_id, {
         fallbackFilename: fallback,
         bundleZip,
         token,
+        ticket: helperMode ? downloadTicketsRef.current[job.job_id] : null,
       });
+      if (result.ticket) {
+        setDownloadTickets((prev) => ({ ...prev, [job.job_id]: result.ticket! }));
+      }
       setJobDeliveryStatus("saved");
-      setHistoryItems(upsertLocalHistory({ ...job, consumed: true }));
+      if (helperMode) {
+        setHistoryItems(upsertLocalHistory(job));
+      } else {
+        setHistoryItems(upsertLocalHistory({ ...job, consumed: true }));
+      }
     } catch (err) {
       if (err instanceof ApiClientError && err.status === 410) {
         setJobDeliveryStatus("expired");
@@ -155,14 +271,35 @@ export default function HomePage() {
         );
       }
     }
-  }, []);
+  }, [helperMode]);
+
+  const handleDownloadHistoryItem = useCallback(
+    async (job: JobRecord) => {
+      const token = jobTokensRef.current[job.job_id];
+      const existingTicket = downloadTicketsRef.current[job.job_id];
+      const ticket = isDownloadTicketUsable(existingTicket)
+        ? existingTicket
+        : await issueDownloadTicket(job.job_id, token);
+      setDownloadTickets((prev) => ({ ...prev, [job.job_id]: ticket }));
+      const bundleZip = job.outputs.length > 1;
+      const filename = bundleZip
+        ? `downlodly-${job.job_id}.zip`
+        : job.outputs[0]?.filename || `downlodly-${job.job_id}`;
+      triggerNativeDownload(buildTicketedDownloadUrl(ticket, bundleZip), filename);
+    },
+    [],
+  );
 
   const handleMarkJobSaved = useCallback((job: JobRecord) => {
     consumedJobIdsRef.current.add(job.job_id);
     setJobDeliveryStatus("saved");
     setJobDeliveryMessage(null);
-    setHistoryItems(upsertLocalHistory({ ...job, consumed: true }));
-  }, []);
+    if (helperMode) {
+      setHistoryItems(upsertLocalHistory(job));
+    } else {
+      setHistoryItems(upsertLocalHistory({ ...job, consumed: true }));
+    }
+  }, [helperMode]);
 
   async function handleInspect(targetUrl: string) {
     stopSubscription();
@@ -178,17 +315,31 @@ export default function HomePage() {
     startWakingTimer();
 
     try {
-      const result = await inspectMediaUrl(targetUrl, true);
+      const result = await inspectMediaUrl(
+        targetUrl,
+        true,
+        helperMode ? { cookiesTxt } : undefined,
+      );
       setProbeData(result);
     } catch (err) {
       setProbeData(null);
       if (err instanceof ApiClientError) {
         setProbeError(err.toStructured());
+        if (helperMode && err.status === 401) {
+          void runHelperCheck(true);
+        }
       } else {
+        if (helperMode) {
+          void runHelperCheck(true);
+        }
         setProbeError({
           code: "SERVICE_UNAVAILABLE",
-          title: "Media service did not respond",
-          message: "Could not inspect this URL right now. Please try again shortly.",
+          title: helperMode
+            ? "Local helper did not respond"
+            : "Media service did not respond",
+          message: helperMode
+            ? "Could not reach your local helper. Check that downlodly-helper is running and paired."
+            : "Could not inspect this URL right now. Please try again shortly.",
         });
       }
     } finally {
@@ -331,7 +482,11 @@ export default function HomePage() {
     startWakingTimer();
 
     try {
-      const created = await createJob(payload);
+      const outgoingPayload: CreateJobRequest =
+        helperMode && cookiesTxt.trim()
+          ? { ...payload, cookies_txt: cookiesTxt.trim() }
+          : payload;
+      const created = await createJob(outgoingPayload);
       if (created.access_token) {
         setJobTokens((prev) => ({
           ...prev,
@@ -361,7 +516,7 @@ export default function HomePage() {
         error: null,
         created_at: created.created_at,
         updated_at: created.created_at,
-        expires_at: new Date(Date.now() + 180 * 1000).toISOString(),
+        expires_at: new Date(Date.now() + 300 * 1000).toISOString(),
         organization_template: payload.organization.folder_template,
       };
       setActiveJob(initialJob);
@@ -381,7 +536,27 @@ export default function HomePage() {
           ) {
             consumedJobIdsRef.current.add(updated.job_id);
             setHistoryItems(upsertLocalHistory(updated));
-            if (!isMobileBrowser()) {
+            if (helperMode) {
+              void handleRequestDownloadTicket(updated.job_id, created.access_token)
+                .then((ticket) => {
+                  if (!isMobileBrowser() && ticket) {
+                    const bundleZip = updated.outputs.length > 1;
+                    const filename = bundleZip
+                      ? `downlodly-${updated.job_id}.zip`
+                      : updated.outputs[0]?.filename || `downlodly-${updated.job_id}`;
+                    triggerNativeDownload(
+                      buildTicketedDownloadUrl(ticket, bundleZip),
+                      filename,
+                    );
+                    setJobDeliveryStatus("saved");
+                  }
+                })
+                .catch(() => {
+                  if (!isMobileBrowser()) {
+                    void deliverOneTimeJob(updated, created.access_token);
+                  }
+                });
+            } else if (!isMobileBrowser()) {
               void deliverOneTimeJob(updated, created.access_token);
             }
           } else {
@@ -394,17 +569,24 @@ export default function HomePage() {
         created.job_id,
         handleUpdate,
         () => {
-          void getJob(created.job_id)
+          void getJob(created.job_id, created.access_token)
             .then(handleUpdate)
             .catch(() => {
               stopSubscription();
             });
         },
+        { token: created.access_token },
       );
     } catch (err) {
       if (err instanceof ApiClientError) {
         setSubmitError(`${err.title}: ${err.message}`);
+        if (helperMode && err.status === 401) {
+          void runHelperCheck(true);
+        }
       } else {
+        if (helperMode) {
+          void runHelperCheck(true);
+        }
         setSubmitError("Could not start download right now. Please try again.");
       }
     } finally {
@@ -415,7 +597,7 @@ export default function HomePage() {
 
   async function handleCancelJob(jobId: string) {
     try {
-      const updated = await cancelJob(jobId);
+      const updated = await cancelJob(jobId, jobTokensRef.current[jobId]);
       setActiveJob(updated);
       stopSubscription();
       setHistoryItems(upsertLocalHistory(updated));
@@ -426,7 +608,7 @@ export default function HomePage() {
 
   function handleRemoveHistoryItem(jobId: string) {
     if (!jobId.startsWith("stream-")) {
-      void deleteJob(jobId).catch(() => undefined);
+      void deleteJob(jobId, jobTokensRef.current[jobId]).catch(() => undefined);
     }
     setHistoryItems(removeFromLocalHistory(jobId));
   }
@@ -451,9 +633,15 @@ export default function HomePage() {
     setLocalFile(null);
   }
 
+  const showHelperSetup =
+    helperMode &&
+    intakeMode === "link" &&
+    helperState.status !== "connected" &&
+    helperState.status !== "idle";
+
   const hasWorkspace =
     intakeMode === "link"
-      ? Boolean(probeData || isProbing || activeJob || directStream)
+      ? Boolean(probeData || isProbing || activeJob || directStream || showHelperSetup)
       : Boolean(localFile);
 
   return (
@@ -480,7 +668,53 @@ export default function HomePage() {
             isWakingEngine={isWakingEngine}
             error={probeError}
             onClearError={() => setProbeError(null)}
+            cookiesTxt={cookiesTxt}
+            onChangeCookiesTxt={setCookiesTxt}
           />
+
+          {showHelperSetup ? (
+            <HelperSetupCard
+              connection={helperState}
+              pairingError={pairingError}
+              onRetry={() => void runHelperCheck(true)}
+              onPaired={() => {
+                setPairingError(null);
+                void runHelperCheck(true);
+              }}
+              onSwitchToLocalFile={() => setIntakeMode("local")}
+            />
+          ) : null}
+
+          {helperMode &&
+          intakeMode === "link" &&
+          helperState.status === "connected" ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 rounded-xl bg-[#f8fafc] border border-[#e2e8f0] text-xs text-[#475569]">
+              <div className="flex flex-wrap items-center gap-2 min-w-0">
+                <span
+                  className="w-2 h-2 rounded-full bg-[#15803d] shrink-0"
+                  aria-hidden="true"
+                />
+                <span className="font-medium text-[#0f172a]">
+                  Local helper connected
+                </span>
+                <span className="font-mono tabular-nums text-[#64748b] truncate">
+                  {helperState.sameOrigin
+                    ? "same-origin"
+                    : `127.0.0.1:${helperState.port}`}
+                  {helperState.info?.ytdlp_version
+                    ? ` · yt-dlp ${helperState.info.ytdlp_version}`
+                    : ""}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={handleDisconnectHelper}
+                className="text-xs font-medium text-[#475569] hover:text-[#0f172a] hover:underline cursor-pointer shrink-0"
+              >
+                Disconnect
+              </button>
+            </div>
+          ) : null}
 
           {intakeMode === "link" ? (
             <StreamWorkbench
@@ -488,6 +722,11 @@ export default function HomePage() {
               probe={probeData}
               activeJob={activeJob}
               activeJobToken={activeJob ? jobTokens[activeJob.job_id] : undefined}
+              downloadTicket={
+                activeJob ? downloadTickets[activeJob.job_id] ?? null : null
+              }
+              hasCookies={Boolean(helperMode && cookiesTxt.trim())}
+              saveDirName={helperState.info?.save_dir_name ?? null}
               jobDeliveryStatus={jobDeliveryStatus}
               jobDeliveryMessage={jobDeliveryMessage}
               directStream={directStream}
@@ -497,6 +736,7 @@ export default function HomePage() {
               submitError={submitError}
               onStartTransfer={handleStartTransfer}
               onStartStreamDownload={handleStartStreamDownload}
+              onRequestDownloadTicket={handleRequestDownloadTicket}
               onMarkJobSaved={handleMarkJobSaved}
               onCancelDirectStream={abortDirectStream}
               onCancelJob={handleCancelJob}
@@ -529,6 +769,8 @@ export default function HomePage() {
       <HistoryDrawer
         isOpen={historyOpen}
         items={historyItems}
+        jobTokens={jobTokens}
+        onDownloadHistoryItem={handleDownloadHistoryItem}
         onClose={() => setHistoryOpen(false)}
         onRemoveItem={handleRemoveHistoryItem}
         onClearAll={handleClearHistory}

@@ -1,12 +1,44 @@
+import {
+  getApiMode,
+  getHelperAuthHeaders,
+  getHelperBaseUrl,
+  isHelperMode,
+} from "./helper-config";
 import type {
   APIErrorPayload,
   CreateJobRequest,
   CreateJobResponse,
+  DownloadTicketResponse,
   JobRecord,
   ProbeResponse,
+  SaveLocalResponse,
   StreamDownloadRequest,
   StructuredErrorDetail,
 } from "./types";
+
+export { getApiMode, isHelperMode };
+
+function apiBase(): string {
+  return isHelperMode() ? getHelperBaseUrl() : "";
+}
+
+function buildRequestHeaders(options?: {
+  json?: boolean;
+  accept?: string;
+  jobToken?: string;
+}): Record<string, string> {
+  const headers: Record<string, string> = {};
+  if (options?.json) {
+    headers["Content-Type"] = "application/json";
+  }
+  if (options?.accept) {
+    headers.Accept = options.accept;
+  }
+  if (isHelperMode()) {
+    Object.assign(headers, getHelperAuthHeaders(options?.jobToken));
+  }
+  return headers;
+}
 
 export class ApiClientError extends Error {
   code: string;
@@ -39,9 +71,17 @@ async function parseError(res: Response): Promise<ApiClientError> {
     title:
       res.status === 429
         ? "Rate limited by source"
-        : "Request could not be completed",
-    message: "The media service could not process this request right now.",
-    hint: "Verify the URL and try again in a moment.",
+        : res.status === 401
+          ? "Pairing required"
+          : "Request could not be completed",
+    message:
+      res.status === 401 && isHelperMode()
+        ? "Your local helper pairing token is missing or invalid."
+        : "The media service could not process this request right now.",
+    hint:
+      res.status === 401 && isHelperMode()
+        ? "Run `downlodly-helper pair --open` to authorize this browser."
+        : "Verify the URL and try again in a moment.",
   };
 
   try {
@@ -65,14 +105,27 @@ async function parseError(res: Response): Promise<ApiClientError> {
 export async function inspectMediaUrl(
   url: string,
   includePlaylist = true,
+  options?: { cookiesTxt?: string },
 ): Promise<ProbeResponse> {
-  const res = await fetch("/api/inspect", {
+  const helperMode = isHelperMode();
+  const endpoint = helperMode ? `${apiBase()}/api/probe` : "/api/inspect";
+  const body: {
+    url: string;
+    include_playlist: boolean;
+    cookies_txt?: string;
+  } = {
+    url,
+    include_playlist: includePlaylist,
+  };
+  const trimmedCookies = helperMode ? options?.cookiesTxt?.trim() : "";
+  if (helperMode && trimmedCookies) {
+    body.cookies_txt = trimmedCookies;
+  }
+
+  const res = await fetch(endpoint, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      url,
-      include_playlist: includePlaylist,
-    }),
+    headers: buildRequestHeaders({ json: true }),
+    body: JSON.stringify(body),
   });
   if (!res.ok) throw await parseError(res);
   return (await res.json()) as ProbeResponse;
@@ -81,37 +134,116 @@ export async function inspectMediaUrl(
 export async function createJob(
   payload: CreateJobRequest,
 ): Promise<CreateJobResponse> {
-  const res = await fetch("/api/jobs", {
+  const helperMode = isHelperMode();
+  const outgoing: CreateJobRequest = { ...payload };
+  if (!helperMode || !outgoing.cookies_txt?.trim()) {
+    delete outgoing.cookies_txt;
+  } else {
+    outgoing.cookies_txt = outgoing.cookies_txt.trim();
+  }
+
+  const res = await fetch(`${apiBase()}/api/jobs`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
+    headers: buildRequestHeaders({ json: true }),
+    body: JSON.stringify(outgoing),
   });
   if (!res.ok) throw await parseError(res);
   return (await res.json()) as CreateJobResponse;
 }
 
-export async function getJob(jobId: string): Promise<JobRecord> {
-  const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}`, {
+export async function getJob(
+  jobId: string,
+  jobToken?: string,
+): Promise<JobRecord> {
+  const res = await fetch(`${apiBase()}/api/jobs/${encodeURIComponent(jobId)}`, {
     method: "GET",
+    headers: buildRequestHeaders({ jobToken }),
     cache: "no-store",
   });
   if (!res.ok) throw await parseError(res);
   return (await res.json()) as JobRecord;
 }
 
-export async function cancelJob(jobId: string): Promise<JobRecord> {
-  const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/cancel`, {
-    method: "POST",
-  });
+export async function cancelJob(
+  jobId: string,
+  jobToken?: string,
+): Promise<JobRecord> {
+  const res = await fetch(
+    `${apiBase()}/api/jobs/${encodeURIComponent(jobId)}/cancel`,
+    {
+      method: "POST",
+      headers: buildRequestHeaders({ jobToken }),
+    },
+  );
   if (!res.ok) throw await parseError(res);
   return (await res.json()) as JobRecord;
 }
 
-export async function deleteJob(jobId: string): Promise<void> {
-  const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}`, {
+export async function deleteJob(
+  jobId: string,
+  jobToken?: string,
+): Promise<void> {
+  const res = await fetch(`${apiBase()}/api/jobs/${encodeURIComponent(jobId)}`, {
     method: "DELETE",
+    headers: buildRequestHeaders({ jobToken }),
   });
   if (!res.ok) throw await parseError(res);
+}
+
+export async function issueDownloadTicket(
+  jobId: string,
+  jobToken?: string,
+): Promise<DownloadTicketResponse> {
+  const res = await fetch(
+    `${apiBase()}/api/jobs/${encodeURIComponent(jobId)}/download-ticket`,
+    {
+      method: "POST",
+      headers: buildRequestHeaders({ jobToken }),
+    },
+  );
+  if (!res.ok) throw await parseError(res);
+  return (await res.json()) as DownloadTicketResponse;
+}
+
+export async function saveJobToLocalDir(
+  jobId: string,
+  jobToken?: string,
+): Promise<SaveLocalResponse> {
+  const res = await fetch(
+    `${apiBase()}/api/jobs/${encodeURIComponent(jobId)}/save-local`,
+    {
+      method: "POST",
+      headers: buildRequestHeaders({ jobToken }),
+    },
+  );
+  if (!res.ok) throw await parseError(res);
+  return (await res.json()) as SaveLocalResponse;
+}
+
+export function isDownloadTicketUsable(
+  ticket: DownloadTicketResponse | null | undefined,
+  bufferMs = 5000,
+): ticket is DownloadTicketResponse {
+  if (!ticket?.ticket || !ticket.download_url) return false;
+  const expiresMs = Date.parse(ticket.expires_at);
+  return Number.isFinite(expiresMs) && expiresMs > Date.now() + bufferMs;
+}
+
+export function buildTicketedDownloadUrl(
+  ticket: DownloadTicketResponse,
+  bundleZip = false,
+): string {
+  const base = `${apiBase()}${ticket.download_url}`;
+  if (!bundleZip) return base;
+  return `${base}${base.includes("?") ? "&" : "?"}bundle=zip`;
+}
+
+export function buildTicketedFileUrl(
+  ticket: DownloadTicketResponse,
+  relPath: string,
+): string {
+  const base = `${apiBase()}${ticket.file_url_base}`;
+  return `${base}${base.includes("?") ? "&" : "?"}path=${encodeURIComponent(relPath)}`;
 }
 
 export function isMobileBrowser(): boolean {
@@ -127,10 +259,15 @@ export function getDownloadUrl(
   jobId: string,
   bundleZip = false,
   token?: string,
+  ticket?: string,
 ): string {
-  const base = `/api/jobs/${encodeURIComponent(jobId)}/download`;
+  const base = `${apiBase()}/api/jobs/${encodeURIComponent(jobId)}/download`;
   const params = new URLSearchParams();
-  if (token) params.set("token", token);
+  if (isHelperMode()) {
+    if (ticket) params.set("ticket", ticket);
+  } else if (token) {
+    params.set("token", token);
+  }
   if (bundleZip) params.set("bundle", "zip");
   const qs = params.toString();
   return qs ? `${base}?${qs}` : base;
@@ -140,14 +277,19 @@ export function getSingleFileUrl(
   jobId: string,
   relPath: string,
   token?: string,
+  ticket?: string,
 ): string {
   const params = new URLSearchParams({ path: relPath });
-  if (token) params.set("token", token);
-  return `/api/jobs/${encodeURIComponent(jobId)}/file?${params.toString()}`;
+  if (isHelperMode()) {
+    if (ticket) params.set("ticket", ticket);
+  } else if (token) {
+    params.set("token", token);
+  }
+  return `${apiBase()}/api/jobs/${encodeURIComponent(jobId)}/file?${params.toString()}`;
 }
 
 export function getThumbnailProxyUrl(thumbUrl: string): string {
-  return `/api/thumbnail?url=${encodeURIComponent(thumbUrl)}`;
+  return `${apiBase()}/api/thumbnail?url=${encodeURIComponent(thumbUrl)}`;
 }
 
 function extractFilenameFromDisposition(
@@ -244,9 +386,9 @@ export async function streamDirectDownload(
     signal?: AbortSignal;
   } = {},
 ): Promise<{ filename: string; bytes: number; mimeType: string; blobUrl: string }> {
-  const res = await fetch("/api/stream-download", {
+  const res = await fetch(`${apiBase()}/api/stream-download`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: buildRequestHeaders({ json: true }),
     body: JSON.stringify(payload),
     signal: options.signal,
   });
@@ -264,12 +406,34 @@ export async function downloadOneTimeJobFile(
     fallbackFilename?: string;
     bundleZip?: boolean;
     token?: string;
+    ticket?: DownloadTicketResponse | null;
     onProgress?: (loadedBytes: number, totalBytes: number | null) => void;
     signal?: AbortSignal;
   } = {},
-): Promise<{ filename: string; bytes: number; mimeType: string }> {
-  const downloadUrl = getDownloadUrl(jobId, options.bundleZip, options.token);
+): Promise<{
+  filename: string;
+  bytes: number;
+  mimeType: string;
+  ticket?: DownloadTicketResponse;
+}> {
   const filename = options.fallbackFilename || `downlodly-${jobId}`;
+  if (isHelperMode()) {
+    const activeTicket = isDownloadTicketUsable(options.ticket)
+      ? options.ticket
+      : await issueDownloadTicket(jobId, options.token);
+    const downloadUrl = buildTicketedDownloadUrl(
+      activeTicket,
+      Boolean(options.bundleZip),
+    );
+    triggerNativeDownload(downloadUrl, filename);
+    return {
+      filename,
+      bytes: 0,
+      mimeType: "application/octet-stream",
+      ticket: activeTicket,
+    };
+  }
+  const downloadUrl = getDownloadUrl(jobId, options.bundleZip, options.token);
   triggerNativeDownload(downloadUrl, filename);
   return { filename, bytes: 0, mimeType: "application/octet-stream" };
 }
@@ -280,13 +444,37 @@ function isTerminalStage(status: JobRecord["status"]): boolean {
   );
 }
 
+function parseSseBlock(block: string): { event: string; data: string } | null {
+  let eventName = "message";
+  const dataLines: string[] = [];
+  const lines = block.split("\n");
+  for (const line of lines) {
+    if (!line || line.startsWith(":")) continue;
+    const colonIdx = line.indexOf(":");
+    const field = colonIdx === -1 ? line : line.slice(0, colonIdx);
+    let value = colonIdx === -1 ? "" : line.slice(colonIdx + 1);
+    if (value.startsWith(" ")) value = value.slice(1);
+    if (field === "event") {
+      eventName = value.trim() || "message";
+    } else if (field === "data") {
+      dataLines.push(value);
+    }
+  }
+  if (dataLines.length === 0) return null;
+  return { event: eventName, data: dataLines.join("\n") };
+}
+
 export function subscribeJobEvents(
   jobId: string,
   onUpdate: (job: JobRecord) => void,
   onError?: () => void,
+  options?: { token?: string },
 ): () => void {
+  const helperMode = isHelperMode();
+  const jobToken = options?.token;
   let closed = false;
   let es: EventSource | null = null;
+  let streamAbort: AbortController | null = null;
   let pollTimer: number | null = null;
   let idleWatchdogTimer: number | null = null;
   let reconnectTimer: number | null = null;
@@ -307,6 +495,10 @@ export function subscribeJobEvents(
       es.close();
       es = null;
     }
+    if (streamAbort) {
+      streamAbort.abort();
+      streamAbort = null;
+    }
     if (reconnectTimer !== null) {
       window.clearTimeout(reconnectTimer);
       reconnectTimer = null;
@@ -318,13 +510,25 @@ export function subscribeJobEvents(
     stopPolling();
   };
 
+  const applyJobUpdate = (parsed: JobRecord) => {
+    if (closed) return;
+    sseReconnectAttempts = 0;
+    lastEventAt = Date.now();
+    lastStage = parsed.status;
+    stopPolling();
+    onUpdate(parsed);
+    if (isTerminalStage(parsed.status)) {
+      stopAll();
+    }
+  };
+
   const startPollingFallback = () => {
     if (closed || pollTimer !== null) return;
     let consecutiveFailures = 0;
     const pollOnce = async () => {
       if (closed) return;
       try {
-        const latest = await getJob(jobId);
+        const latest = await getJob(jobId, jobToken);
         consecutiveFailures = 0;
         lastEventAt = Date.now();
         lastStage = latest.status;
@@ -332,7 +536,15 @@ export function subscribeJobEvents(
         if (isTerminalStage(latest.status)) {
           stopAll();
         }
-      } catch {
+      } catch (err) {
+        if (
+          err instanceof ApiClientError &&
+          (err.status === 401 || err.status === 403 || err.status === 404)
+        ) {
+          stopAll();
+          if (onError) onError();
+          return;
+        }
         consecutiveFailures += 1;
         if (consecutiveFailures >= 12) {
           stopAll();
@@ -353,7 +565,103 @@ export function subscribeJobEvents(
     }
   }, 1000);
 
-  const connectSse = () => {
+  const scheduleReconnect = (connectFn: () => void) => {
+    if (closed) return;
+    startPollingFallback();
+    if (sseReconnectAttempts < 5 && reconnectTimer === null) {
+      sseReconnectAttempts += 1;
+      reconnectTimer = window.setTimeout(() => {
+        reconnectTimer = null;
+        connectFn();
+      }, 1800);
+    }
+  };
+
+  const connectFetchSse = () => {
+    if (closed) return;
+    if (streamAbort) {
+      streamAbort.abort();
+      streamAbort = null;
+    }
+    const controller = new AbortController();
+    streamAbort = controller;
+
+    void (async () => {
+      let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+      try {
+        const res = await fetch(
+          `${apiBase()}/api/jobs/${encodeURIComponent(jobId)}/events`,
+          {
+            method: "GET",
+            headers: buildRequestHeaders({
+              accept: "text/event-stream",
+              jobToken,
+            }),
+            cache: "no-store",
+            signal: controller.signal,
+          },
+        );
+
+        if (res.status === 401 || res.status === 403 || res.status === 404) {
+          stopAll();
+          if (onError) onError();
+          return;
+        }
+        if (!res.ok || !res.body) {
+          throw new Error(`SSE HTTP ${res.status}`);
+        }
+
+        reader = res.body.getReader();
+        const decoder = new TextDecoder("utf-8");
+        let buffer = "";
+
+        while (!closed && !controller.signal.aborted) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (!value || value.byteLength === 0) continue;
+
+          buffer += decoder.decode(value, { stream: true });
+          buffer = buffer.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+
+          let boundary = buffer.indexOf("\n\n");
+          while (boundary !== -1 && !closed) {
+            const rawBlock = buffer.slice(0, boundary);
+            buffer = buffer.slice(boundary + 2);
+            const parsedBlock = parseSseBlock(rawBlock);
+            if (
+              parsedBlock &&
+              (parsedBlock.event === "status" || parsedBlock.event === "message")
+            ) {
+              try {
+                const job = JSON.parse(parsedBlock.data) as JobRecord;
+                applyJobUpdate(job);
+              } catch {
+                // Ignore malformed keep-alive chunk
+              }
+            }
+            boundary = buffer.indexOf("\n\n");
+          }
+        }
+
+        if (!closed && !controller.signal.aborted && !isTerminalStage(lastStage)) {
+          scheduleReconnect(connectFetchSse);
+        }
+      } catch {
+        if (controller.signal.aborted || closed) return;
+        scheduleReconnect(connectFetchSse);
+      } finally {
+        if (reader) {
+          await reader.cancel().catch(() => undefined);
+          reader.releaseLock();
+        }
+        if (streamAbort === controller) {
+          streamAbort = null;
+        }
+      }
+    })();
+  };
+
+  const connectEventSource = () => {
     if (closed) return;
     if (es) {
       es.close();
@@ -366,16 +674,9 @@ export function subscribeJobEvents(
 
     const handler = (event: MessageEvent<string>) => {
       if (closed) return;
-      sseReconnectAttempts = 0;
-      lastEventAt = Date.now();
-      stopPolling();
       try {
         const parsed = JSON.parse(event.data) as JobRecord;
-        lastStage = parsed.status;
-        onUpdate(parsed);
-        if (isTerminalStage(parsed.status)) {
-          stopAll();
-        }
+        applyJobUpdate(parsed);
       } catch {
         // Ignore malformed keep-alive chunk
       }
@@ -388,18 +689,14 @@ export function subscribeJobEvents(
         source.close();
         es = null;
       }
-      if (closed) return;
-      startPollingFallback();
-      if (sseReconnectAttempts < 5 && reconnectTimer === null) {
-        sseReconnectAttempts += 1;
-        reconnectTimer = window.setTimeout(() => {
-          reconnectTimer = null;
-          connectSse();
-        }, 1800);
-      }
+      scheduleReconnect(connectEventSource);
     };
   };
 
-  connectSse();
+  if (helperMode) {
+    connectFetchSse();
+  } else {
+    connectEventSource();
+  }
   return stopAll;
 }

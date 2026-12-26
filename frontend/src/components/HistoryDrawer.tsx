@@ -1,8 +1,8 @@
 "use client";
 
-import { ArrowDownToLine, History, Trash2, X } from "lucide-react";
-import { useEffect, useRef } from "react";
-import { getDownloadUrl } from "@/lib/api";
+import { ArrowDownToLine, History, Loader2, Trash2, X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { getDownloadUrl, isHelperMode } from "@/lib/api";
 import { formatBytes, formatRelativeDate } from "@/lib/formatters";
 import { isHistoryFileAvailable } from "@/lib/history";
 import type { JobRecord } from "@/lib/types";
@@ -10,6 +10,8 @@ import type { JobRecord } from "@/lib/types";
 interface HistoryDrawerProps {
   isOpen: boolean;
   items: JobRecord[];
+  jobTokens?: Record<string, string>;
+  onDownloadHistoryItem?: (job: JobRecord) => Promise<void>;
   onClose: () => void;
   onRemoveItem: (jobId: string) => void;
   onClearAll: () => void;
@@ -18,11 +20,16 @@ interface HistoryDrawerProps {
 export function HistoryDrawer({
   isOpen,
   items,
+  jobTokens,
+  onDownloadHistoryItem,
   onClose,
   onRemoveItem,
   onClearAll,
 }: HistoryDrawerProps) {
+  const helperMode = isHelperMode();
   const closeBtnRef = useRef<HTMLButtonElement>(null);
+  const [downloadingId, setDownloadingId] = useState<string | null>(null);
+  const [downloadError, setDownloadError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -87,6 +94,14 @@ export function HistoryDrawer({
         </div>
 
         <div className="flex-1 overflow-y-auto p-4">
+          {downloadError ? (
+            <div
+              role="alert"
+              className="mb-3 rounded-xl border border-[#fecaca] bg-[#fef2f2] px-3.5 py-2.5 text-xs text-[#991b1b]"
+            >
+              {downloadError}
+            </div>
+          ) : null}
           {items.length === 0 ? (
             <div className="h-full flex flex-col items-center justify-center text-center py-12 space-y-2">
               <History size={22} aria-hidden="true" className="text-[#94a3b8]" />
@@ -100,8 +115,11 @@ export function HistoryDrawer({
           ) : (
             <ul className="divide-y divide-[#e2e8f0]">
               {items.map((item) => {
-                const available = isHistoryFileAvailable(item);
+                const hasToken = Boolean(jobTokens?.[item.job_id]);
+                const available =
+                  isHistoryFileAvailable(item) && (!helperMode || hasToken);
                 const sizeBytes = item.outputs?.[0]?.size_bytes;
+                const isBusy = downloadingId === item.job_id;
                 return (
                   <li key={item.job_id} className="py-3.5 first:pt-1 space-y-2">
                     <div className="flex items-start justify-between gap-2">
@@ -129,17 +147,50 @@ export function HistoryDrawer({
                     </div>
 
                     {available ? (
-                      <a
-                        href={getDownloadUrl(
-                          item.job_id,
-                          item.outputs.length > 1,
-                        )}
-                        download
-                        className="inline-flex items-center gap-1.5 min-h-[32px] px-3 rounded-lg bg-[#f8fafc] border border-[#e2e8f0] hover:bg-[#eff6ff] hover:border-[#bfdbfe] hover:text-[#1d4ed8] text-xs font-medium text-[#0f172a] transition-colors duration-150 no-underline"
-                      >
-                        <ArrowDownToLine size={13} aria-hidden="true" />
-                        <span>Save File</span>
-                      </a>
+                      helperMode ? (
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => {
+                            if (!onDownloadHistoryItem) return;
+                            setDownloadError(null);
+                            setDownloadingId(item.job_id);
+                            void onDownloadHistoryItem(item)
+                              .catch((err) => {
+                                setDownloadError(
+                                  err instanceof Error
+                                    ? err.message
+                                    : "Could not prepare download ticket.",
+                                );
+                              })
+                              .finally(() => {
+                                setDownloadingId((prev) =>
+                                  prev === item.job_id ? null : prev,
+                                );
+                              });
+                          }}
+                          className="inline-flex items-center gap-1.5 min-h-[32px] px-3 rounded-lg bg-[#f8fafc] border border-[#e2e8f0] hover:bg-[#eff6ff] hover:border-[#bfdbfe] hover:text-[#1d4ed8] disabled:opacity-60 text-xs font-medium text-[#0f172a] transition-colors duration-150 cursor-pointer disabled:cursor-not-allowed"
+                        >
+                          {isBusy ? (
+                            <Loader2 size={13} aria-hidden="true" className="animate-spin" />
+                          ) : (
+                            <ArrowDownToLine size={13} aria-hidden="true" />
+                          )}
+                          <span>{isBusy ? "Preparing..." : "Save File"}</span>
+                        </button>
+                      ) : (
+                        <a
+                          href={getDownloadUrl(
+                            item.job_id,
+                            item.outputs.length > 1,
+                          )}
+                          download
+                          className="inline-flex items-center gap-1.5 min-h-[32px] px-3 rounded-lg bg-[#f8fafc] border border-[#e2e8f0] hover:bg-[#eff6ff] hover:border-[#bfdbfe] hover:text-[#1d4ed8] text-xs font-medium text-[#0f172a] transition-colors duration-150 no-underline"
+                        >
+                          <ArrowDownToLine size={13} aria-hidden="true" />
+                          <span>Save File</span>
+                        </a>
+                      )
                     ) : (
                       <span className="inline-block text-xs text-[#64748b]">
                         {item.status === "completed"

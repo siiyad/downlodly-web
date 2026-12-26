@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 import re
 import shutil
-from typing import Any, Sequence
+from typing import Any, Callable, Iterator, Sequence
+from urllib.parse import urlparse
 
 import yt_dlp
 
@@ -43,8 +45,48 @@ ARIA2C_ARGS: list[str] = [
     "--max-connection-per-server=16",
 ]
 
+ARIA2C_LOCAL_ARGS: list[str] = [
+    "-x",
+    "4",
+    "-s",
+    "4",
+    "-k",
+    "1M",
+    "--file-allocation=none",
+    "--max-connection-per-server=4",
+]
+
+_ARIA2C_SKIP_HOST_SUFFIXES = (
+    "youtube.com",
+    "youtu.be",
+    "googlevideo.com",
+    "instagram.com",
+    "cdninstagram.com",
+    "tiktok.com",
+    "tiktokcdn.com",
+    "tiktokv.com",
+)
+
 HIGH_SPEED_CONCURRENT_FRAGMENTS = 12
+LOCAL_CONCURRENT_FRAGMENTS = 4
 HIGH_SPEED_CHUNK_SIZE_BYTES = 10 * 1024 * 1024  # 10 MB
+
+
+def resolve_binary(name: str) -> str:
+    """Resolve an executable from PATH, falling back to imageio-ffmpeg when installed."""
+    found = shutil.which(name)
+    if found:
+        return found
+    if name == "ffmpeg":
+        try:
+            import imageio_ffmpeg
+
+            exe = imageio_ffmpeg.get_ffmpeg_exe()
+            if exe and Path(exe).is_file():
+                return exe
+        except Exception:
+            pass
+    return name
 
 
 def detect_aria2c() -> str | None:
@@ -52,13 +94,30 @@ def detect_aria2c() -> str | None:
     return shutil.which("aria2c")
 
 
-def build_speed_ydl_opts(*, use_aria2c: bool = True, is_hls: bool = False, has_clip: bool = False) -> dict[str, Any]:
+def _should_skip_aria2c_for_url(url: str | None) -> bool:
+    if not url:
+        return False
+    host = (urlparse(url).hostname or "").strip().lower()
+    if not host:
+        return False
+    return any(host == suffix or host.endswith(f".{suffix}") for suffix in _ARIA2C_SKIP_HOST_SUFFIXES)
+
+
+def build_speed_ydl_opts(
+    *,
+    use_aria2c: bool = True,
+    is_hls: bool = False,
+    has_clip: bool = False,
+    local_mode: bool = False,
+    target_url: str | None = None,
+) -> dict[str, Any]:
     """Build parallel-fragment and multi-connection transfer options for yt-dlp downloads."""
     opts: dict[str, Any] = {
-        "concurrent_fragment_downloads": HIGH_SPEED_CONCURRENT_FRAGMENTS,
+        "concurrent_fragment_downloads": LOCAL_CONCURRENT_FRAGMENTS if local_mode else HIGH_SPEED_CONCURRENT_FRAGMENTS,
         "http_chunk_size": HIGH_SPEED_CHUNK_SIZE_BYTES,
     }
-    if use_aria2c and not is_hls and not has_clip:
+    skip_for_host = local_mode and _should_skip_aria2c_for_url(target_url)
+    if use_aria2c and not is_hls and not has_clip and not skip_for_host:
         aria2c_path = detect_aria2c()
         if aria2c_path:
             opts["external_downloader"] = {
@@ -66,9 +125,168 @@ def build_speed_ydl_opts(*, use_aria2c: bool = True, is_hls: bool = False, has_c
                 "https": aria2c_path,
             }
             opts["external_downloader_args"] = {
-                "aria2c": list(ARIA2C_ARGS),
+                "aria2c": list(ARIA2C_LOCAL_ARGS if local_mode else ARIA2C_ARGS),
             }
     return opts
+
+
+def _is_drm_format(fmt: dict[str, Any]) -> bool:
+    return bool(fmt.get("has_drm") or fmt.get("drm"))
+
+
+def _has_video(fmt: dict[str, Any]) -> bool:
+    return (fmt.get("vcodec") or "none") != "none"
+
+
+def _has_audio(fmt: dict[str, Any]) -> bool:
+    return (fmt.get("acodec") or "none") != "none"
+
+
+def _pick_best_audio(formats: list[dict[str, Any]], *, prefer_mp4: bool) -> dict[str, Any] | None:
+    audio_candidates = [f for f in formats if _has_audio(f) and not _has_video(f)]
+    if not audio_candidates:
+        audio_candidates = [f for f in formats if _has_audio(f)]
+    if not audio_candidates:
+        return None
+
+    def _score(fmt: dict[str, Any]) -> tuple[int, int, float]:
+        acodec = str(fmt.get("acodec") or "").lower()
+        ext = str(fmt.get("ext") or "").lower()
+        mp4_codec_rank = 1 if (prefer_mp4 and acodec.startswith(("mp4a", "aac"))) else 0
+        mp4_ext_rank = 1 if (prefer_mp4 and ext == "m4a") else 0
+        bitrate = float(fmt.get("abr") or fmt.get("tbr") or 0.0)
+        return (mp4_codec_rank, mp4_ext_rank, bitrate)
+
+    return max(audio_candidates, key=_score)
+
+
+def _pick_fallback_format(
+    formats: list[dict[str, Any]],
+    *,
+    is_audio: bool,
+    prefer_mp4: bool,
+    single_stream_only: bool,
+) -> dict[str, Any] | None:
+    if not formats:
+        return None
+    if is_audio:
+        return _pick_best_audio(formats, prefer_mp4=prefer_mp4) or formats[-1]
+
+    def _video_score(fmt: dict[str, Any]) -> tuple[int, int, int, float]:
+        vcodec = str(fmt.get("vcodec") or "").lower()
+        ext = str(fmt.get("ext") or "").lower()
+        mp4_vcodec_rank = 1 if (prefer_mp4 and vcodec.startswith("avc1")) else 0
+        mp4_ext_rank = 1 if (prefer_mp4 and ext == "mp4") else 0
+        height = int(fmt.get("height") or 0)
+        bitrate = float(fmt.get("tbr") or fmt.get("vbr") or 0.0)
+        return (mp4_vcodec_rank, mp4_ext_rank, height, bitrate)
+
+    combined = [f for f in formats if _has_video(f) and _has_audio(f)]
+    if single_stream_only:
+        if combined:
+            return max(combined, key=_video_score)
+        videos = [f for f in formats if _has_video(f)]
+        return max(videos, key=_video_score) if videos else formats[-1]
+
+    video_only = [f for f in formats if _has_video(f) and not _has_audio(f)]
+    best_audio = _pick_best_audio(formats, prefer_mp4=prefer_mp4)
+    if video_only and best_audio:
+        best_video = max(video_only, key=_video_score)
+        if combined:
+            best_combined = max(combined, key=_video_score)
+            if (best_combined.get("height") or 0) > (best_video.get("height") or 0):
+                return best_combined
+        return {
+            "format_id": f"{best_video.get('format_id', 'video')}+{best_audio.get('format_id', 'audio')}",
+            "ext": best_video.get("ext") or "mp4",
+            "requested_formats": [best_video, best_audio],
+            "protocol": f"{best_video.get('protocol') or ''}+{best_audio.get('protocol') or ''}",
+        }
+    if combined:
+        return max(combined, key=_video_score)
+    return formats[-1]
+
+
+def build_exact_format_selector(
+    target_format_id: str,
+    *,
+    is_audio: bool,
+    prefer_mp4: bool,
+    single_stream_only: bool = False,
+) -> Callable[[dict[str, Any]], Iterator[dict[str, Any]]]:
+    """Build a yt-dlp callable selector matching *target_format_id* by exact equality.
+
+    Avoids interpolating untrusted format IDs into yt-dlp selector expressions so
+    IDs containing ':', '+', '/', '@' or >64 chars work safely without injection.
+    """
+    cleaned_id = target_format_id.strip()
+    if len(cleaned_id) > 128 or cleaned_id.startswith("-") or any(
+        ord(ch) < 32 or ord(ch) == 127 for ch in cleaned_id
+    ):
+        raise ValueError("Invalid format_id.")
+
+    def _selector(ctx: dict[str, Any]) -> Iterator[dict[str, Any]]:
+        raw_formats = [f for f in (ctx.get("formats") or []) if isinstance(f, dict)]
+        drm_match = any(
+            str(f.get("format_id") or "") == cleaned_id and _is_drm_format(f)
+            for f in raw_formats
+        )
+        if drm_match:
+            raise yt_dlp.utils.DownloadError("DRM-protected stream is not supported.")
+
+        safe_formats = [f for f in raw_formats if not _is_drm_format(f)]
+        exact_matches = [f for f in safe_formats if str(f.get("format_id") or "") == cleaned_id]
+
+        if exact_matches:
+            chosen = exact_matches[0]
+            if is_audio:
+                if _has_audio(chosen):
+                    yield chosen
+                    return
+                best_audio = _pick_best_audio(safe_formats, prefer_mp4=prefer_mp4)
+                if best_audio is not None:
+                    yield best_audio
+                    return
+                yield chosen
+                return
+
+            # Combined A+V format (e.g., progressive MP4, muxed HLS, Pinterest V_720P)
+            if _has_video(chosen) and _has_audio(chosen):
+                yield chosen
+                return
+
+            # Video-only format: pair with best compatible audio via requested_formats
+            if _has_video(chosen) and not _has_audio(chosen):
+                if single_stream_only:
+                    yield chosen
+                    return
+                best_audio = _pick_best_audio(safe_formats, prefer_mp4=prefer_mp4)
+                if best_audio is not None:
+                    yield {
+                        "format_id": f"{chosen.get('format_id', cleaned_id)}+{best_audio.get('format_id', 'audio')}",
+                        "ext": chosen.get("ext") or "mp4",
+                        "requested_formats": [chosen, best_audio],
+                        "protocol": f"{chosen.get('protocol') or ''}+{best_audio.get('protocol') or ''}",
+                    }
+                    return
+                yield chosen
+                return
+
+            # Audio-only format selected explicitly
+            yield chosen
+            return
+
+        # Fallback if extractor formats changed (e.g. Pinterest raw video_list key -> yt-dlp IDs)
+        fallback = _pick_fallback_format(
+            safe_formats,
+            is_audio=is_audio,
+            prefer_mp4=prefer_mp4,
+            single_stream_only=single_stream_only,
+        )
+        if fallback is not None:
+            yield fallback
+
+    return _selector
 
 
 def _detect_js_runtimes() -> dict[str, dict[str, str]]:
@@ -142,10 +360,11 @@ def build_base_ydl_opts(
     logger: SanitizedYtdlpLogger | None = None,
     proxy_url: str | None = None,
 ) -> dict[str, Any]:
-    """Build hardened IPv4-only yt-dlp options with PO token provider, JS runtime, and optional proxy."""
-    extractor_args: dict[str, dict[str, list[str]]] = {
-        "youtubepot-bgutilhttp": {"base_url": ["http://127.0.0.1:4416"]},
-    }
+    """Build hardened yt-dlp options with optional PO token provider, JS runtime, and optional proxy."""
+    extractor_args: dict[str, dict[str, list[str]]] = {}
+    pot_url = settings.effective_pot_url
+    if pot_url:
+        extractor_args["youtubepot-bgutilhttp"] = {"base_url": [pot_url]}
     if fallback_clients:
         extractor_args["youtube"] = {
             "player_client": ["mweb", "tv", "web_safari"],
@@ -160,10 +379,12 @@ def build_base_ydl_opts(
         "quiet": True,
         "no_warnings": False,
         "cachedir": False,
-        "source_address": "0.0.0.0",
-        "extractor_args": extractor_args,
         "logger": logger or SanitizedYtdlpLogger(scrub_targets),
     }
+    if settings.force_ipv4 or not settings.local_mode:
+        opts["source_address"] = "0.0.0.0"
+    if extractor_args:
+        opts["extractor_args"] = extractor_args
 
     js_runtimes = _detect_js_runtimes()
     if js_runtimes:

@@ -1,5 +1,6 @@
-import { getSingleFileUrl } from "./api";
-import type { OutputFileInfo } from "./types";
+import { getSingleFileUrl, saveJobToLocalDir } from "./api";
+import { getHelperAuthHeaders, isHelperMode } from "./helper-config";
+import type { OutputFileInfo, SaveLocalResponse } from "./types";
 
 interface FileSystemWritable {
   write: (data: Blob) => Promise<void>;
@@ -25,10 +26,18 @@ export function supportsDirectoryPicker(): boolean {
   return typeof window !== "undefined" && "showDirectoryPicker" in window;
 }
 
+export async function saveJobViaLocalHelper(
+  jobId: string,
+  jobToken?: string,
+): Promise<SaveLocalResponse> {
+  return saveJobToLocalDir(jobId, jobToken);
+}
+
 export async function saveOutputsToLocalDirectory(
   jobId: string,
   outputs: OutputFileInfo[],
   onFileProgress?: (index: number, total: number, filename: string) => void,
+  options?: { jobToken?: string },
 ): Promise<number> {
   const picker = (
     window as unknown as {
@@ -43,6 +52,7 @@ export async function saveOutputsToLocalDirectory(
   }
 
   const rootDir = await picker({ mode: "readwrite" });
+  const headers = isHelperMode() ? getHelperAuthHeaders(options?.jobToken) : undefined;
   let saved = 0;
 
   for (let i = 0; i < outputs.length; i += 1) {
@@ -58,7 +68,9 @@ export async function saveOutputsToLocalDirectory(
       currentDir = await currentDir.getDirectoryHandle(folder, { create: true });
     }
 
-    const res = await fetch(getSingleFileUrl(jobId, fileInfo.relative_path));
+    const res = await fetch(getSingleFileUrl(jobId, fileInfo.relative_path), {
+      headers,
+    });
     if (!res.ok) {
       throw new Error(`Failed to fetch ${fileInfo.relative_path} (${res.status}).`);
     }

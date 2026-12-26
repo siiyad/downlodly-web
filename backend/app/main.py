@@ -7,27 +7,73 @@ from contextlib import asynccontextmanager
 import hmac
 import logging
 from pathlib import Path
+import re
+import shutil
+from urllib.parse import urlparse
 
 import httpx
+import yt_dlp
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
+from fastapi.staticfiles import StaticFiles
 
 from app.config import Settings, get_settings
 from app.job_manager import JobManager, LinkAlreadyConsumedError
+from app.local_security import (
+    PROTOCOL_VERSION,
+    DownloadTicketStore,
+    build_local_cors_headers,
+    extract_pairing_token,
+    is_allowed_host_header,
+    is_allowed_origin,
+    verify_pairing_token,
+)
 from app.models import (
     CreateJobRequest,
     CreateJobResponse,
+    DownloadTicketResponse,
     HealthResponse,
+    HelperInfoResponse,
     JobRecord,
     ProbeRequest,
     ProbeResponse,
+    SaveLocalResponse,
     StreamDownloadRequest,
 )
 from app.prober import ProbeError, probe_media_url
 from app.security import STREAM_CHUNK_BYTES, UnsafePathError, UnsafeURLError, resolve_safe_redirect_async
 from app.streamer import build_content_disposition, handle_stream_download
+from app.ytdlp_helpers import resolve_binary
+
+_TICKET_DOWNLOAD_PATH_RE = re.compile(r"^/api/jobs/([a-f0-9]{12,32})/(download|file)$")
+_SERVE_UI_CSP = (
+    "default-src 'self'; "
+    "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob:; "
+    "style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' blob: data:; "
+    "media-src 'self' blob:; "
+    "font-src 'self' data:; "
+    "worker-src 'self' blob:; "
+    "connect-src 'self' http://127.0.0.1:* http://localhost:*; "
+    "object-src 'none'; "
+    "base-uri 'self'; "
+    "frame-ancestors 'none'; "
+    "form-action 'self'"
+)
+_SERVE_UI_SECURITY_HEADERS: tuple[tuple[str, str], ...] = (
+    ("X-Content-Type-Options", "nosniff"),
+    ("X-Frame-Options", "DENY"),
+    ("Referrer-Policy", "strict-origin-when-cross-origin"),
+    ("Permissions-Policy", "camera=(), microphone=(), geolocation=()"),
+    ("X-DNS-Prefetch-Control", "off"),
+    ("Content-Security-Policy", _SERVE_UI_CSP),
+)
+_BROWSER_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
 
 
 def _read_file_chunk(path: "Path", offset: int, size: int) -> bytes:
@@ -99,7 +145,9 @@ def _install_health_access_log_filter() -> None:
 def create_app(settings: Settings | None = None) -> FastAPI:
     _install_health_access_log_filter()
     cfg = settings or get_settings()
+    cfg.jobs_dir.mkdir(parents=True, exist_ok=True)
     manager = JobManager(cfg)
+    ticket_store = DownloadTicketStore(cfg.ticket_ttl_seconds)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -110,6 +158,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             while True:
                 await asyncio.sleep(30)
                 await manager.cleanup_expired_jobs()
+                ticket_store.cleanup_expired()
 
         reaper_task = asyncio.create_task(_reaper())
         try:
@@ -128,35 +177,120 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app.state.settings = cfg
     app.state.job_manager = manager
+    app.state.ticket_store = ticket_store
 
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=cfg.allowed_origins_list,
-        allow_origin_regex=cfg.cors_origin_regex,
-        allow_credentials=False,
-        allow_methods=["GET", "HEAD", "POST", "DELETE", "OPTIONS"],
-        allow_headers=["Content-Type", "Accept", "Range", "X-Job-Token", "X-Downlodly-Key", "Authorization"],
-        expose_headers=["Content-Disposition", "Content-Length", "Accept-Ranges", "Content-Range"],
-    )
-
-    expected_shared_secret = cfg.clean_shared_secret
-    if expected_shared_secret:
+    if cfg.local_mode:
+        allowed_origins = cfg.effective_local_allowed_origins
+        expected_pairing = cfg.clean_pairing_token
 
         @app.middleware("http")
-        async def _require_shared_secret(request: Request, call_next):
-            if request.method == "OPTIONS":
-                return await call_next(request)
-            if request.method == "GET" and request.url.path == "/api/health":
-                return await call_next(request)
-            provided_key = (request.headers.get("x-downlodly-key") or "").strip()
-            if not provided_key or not hmac.compare_digest(provided_key, expected_shared_secret):
+        async def _local_helper_security_middleware(request: Request, call_next):
+            host_header = request.headers.get("host")
+            if not is_allowed_host_header(host_header, expected_port=cfg.helper_port):
                 return _error_response(
-                    401,
-                    "UNAUTHORIZED",
-                    "Missing or invalid backend authorization key.",
-                    title="Authentication required",
+                    403,
+                    "HOST_NOT_ALLOWED",
+                    "Request Host header is not permitted for the local helper.",
+                    title="Host rejected",
                 )
-            return await call_next(request)
+
+            origin_header = request.headers.get("origin")
+            request_pna = request.headers.get("access-control-request-private-network")
+            if origin_header and not is_allowed_origin(origin_header, allowed_origins):
+                return _error_response(
+                    403,
+                    "ORIGIN_NOT_ALLOWED",
+                    "This website is not authorized to access the local helper.",
+                    title="Origin blocked",
+                )
+
+            if request.method == "OPTIONS":
+                preflight_headers = build_local_cors_headers(
+                    origin_header,
+                    allowed_origins,
+                    request_private_network=request_pna,
+                    preflight=True,
+                )
+                return Response(status_code=204, headers=preflight_headers)
+
+            path = request.url.path
+            is_health = request.method == "GET" and path in ("/health", "/api/health")
+            is_api = path.startswith("/api/")
+
+            if is_api and not is_health:
+                ticket_match = _TICKET_DOWNLOAD_PATH_RE.fullmatch(path)
+                ticket_param = request.query_params.get("ticket")
+                ticket_ok = bool(
+                    ticket_match
+                    and request.method in ("GET", "HEAD")
+                    and ticket_param
+                    and ticket_store.verify(ticket_match.group(1), ticket_param)
+                )
+                if not ticket_ok:
+                    provided = extract_pairing_token(request)
+                    if not verify_pairing_token(provided, expected_pairing):
+                        err = _error_response(
+                            401,
+                            "PAIRING_REQUIRED",
+                            "Local helper pairing token is missing or invalid.",
+                            title="Pairing required",
+                        )
+                        for k, v in build_local_cors_headers(
+                            origin_header,
+                            allowed_origins,
+                            request_private_network=request_pna,
+                        ).items():
+                            err.headers[k] = v
+                        return err
+
+            response = await call_next(request)
+            include_version = is_api and not is_health
+            for k, v in build_local_cors_headers(
+                origin_header,
+                allowed_origins,
+                request_private_network=request_pna,
+                helper_version=cfg.app_version if include_version else None,
+            ).items():
+                response.headers[k] = v
+            if cfg.ui_dir and not is_api and not is_health:
+                for k, v in _SERVE_UI_SECURITY_HEADERS:
+                    response.headers.setdefault(k, v)
+                if path.startswith("/media-engine/"):
+                    response.headers.setdefault(
+                        "Cache-Control",
+                        "public, max-age=31536000, immutable",
+                    )
+            return response
+
+    else:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=cfg.allowed_origins_list,
+            allow_origin_regex=cfg.effective_cors_origin_regex,
+            allow_credentials=False,
+            allow_methods=["GET", "HEAD", "POST", "DELETE", "OPTIONS"],
+            allow_headers=["Content-Type", "Accept", "Range", "X-Job-Token", "X-Downlodly-Key", "Authorization"],
+            expose_headers=["Content-Disposition", "Content-Length", "Accept-Ranges", "Content-Range"],
+        )
+
+        expected_shared_secret = cfg.clean_shared_secret
+        if expected_shared_secret:
+
+            @app.middleware("http")
+            async def _require_shared_secret(request: Request, call_next):
+                if request.method == "OPTIONS":
+                    return await call_next(request)
+                if request.method == "GET" and request.url.path == "/api/health":
+                    return await call_next(request)
+                provided_key = (request.headers.get("x-downlodly-key") or "").strip()
+                if not provided_key or not hmac.compare_digest(provided_key, expected_shared_secret):
+                    return _error_response(
+                        401,
+                        "UNAUTHORIZED",
+                        "Missing or invalid backend authorization key.",
+                        title="Authentication required",
+                    )
+                return await call_next(request)
 
     @app.exception_handler(UnsafeURLError)
     async def _unsafe_url_handler(_request: Request, exc: UnsafeURLError) -> JSONResponse:
@@ -238,14 +372,40 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail="Job not found.")
         return job
 
-    @app.get("/", include_in_schema=False)
-    async def root() -> dict[str, str]:
-        return {"status": "ok"}
+    has_ui_mount = bool(cfg.ui_dir and cfg.ui_dir.is_dir())
+    if not has_ui_mount:
 
-    @app.get("/health", response_model=HealthResponse)
-    @app.get("/api/health", response_model=HealthResponse)
+        @app.get("/", include_in_schema=False)
+        async def root() -> dict[str, str]:
+            return {"status": "ok"}
+
+    @app.get("/health", response_model=HealthResponse, response_model_exclude_none=True)
+    @app.get("/api/health", response_model=HealthResponse, response_model_exclude_none=True)
     async def health() -> HealthResponse:
+        if cfg.local_mode:
+            return HealthResponse(status="ok", protocol=PROTOCOL_VERSION)
         return HealthResponse(status="ok")
+
+    @app.get("/api/info", response_model=HelperInfoResponse)
+    async def helper_info() -> HelperInfoResponse:
+        ffmpeg_exe = resolve_binary("ffmpeg")
+        ffprobe_exe = resolve_binary("ffprobe")
+        ffmpeg_ok = bool(shutil.which("ffmpeg") or (ffmpeg_exe != "ffmpeg" and Path(ffmpeg_exe).is_file()))
+        ffprobe_ok = bool(shutil.which("ffprobe") or (ffprobe_exe != "ffprobe" and Path(ffprobe_exe).is_file()))
+        return HelperInfoResponse(
+            status="ok",
+            protocol=PROTOCOL_VERSION,
+            helper_version=cfg.app_version,
+            ytdlp_version=str(getattr(yt_dlp.version, "__version__", "unknown")),
+            ffmpeg_available=ffmpeg_ok,
+            ffprobe_available=ffprobe_ok,
+            deno_available=bool(shutil.which("deno")),
+            node_available=bool(shutil.which("node")),
+            aria2c_available=bool(shutil.which("aria2c")),
+            pot_configured=bool(cfg.effective_pot_url),
+            local_mode=cfg.local_mode,
+            save_dir_name=cfg.effective_save_dir.name if cfg.local_mode else None,
+        )
 
     @app.post("/api/probe", response_model=ProbeResponse)
     async def probe_stream(payload: ProbeRequest) -> ProbeResponse:
@@ -310,37 +470,72 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.delete("/api/jobs/{job_id}")
     async def delete_job(job: JobRecord = Depends(_require_job_access)) -> dict[str, bool]:
         removed = manager.delete_job(job.job_id)
+        ticket_store.revoke_job(job.job_id)
         if not removed:
             raise HTTPException(status_code=404, detail="Job not found.")
         return {"deleted": True}
+
+    @app.post("/api/jobs/{job_id}/download-ticket", response_model=DownloadTicketResponse)
+    async def issue_download_ticket(job: JobRecord = Depends(_require_job_access)) -> DownloadTicketResponse:
+        ticket, expires_at = ticket_store.issue(job.job_id, ttl_seconds=cfg.ticket_ttl_seconds)
+        return DownloadTicketResponse(
+            ticket=ticket,
+            expires_at=expires_at,
+            download_url=f"/api/jobs/{job.job_id}/download?ticket={ticket}",
+            file_url_base=f"/api/jobs/{job.job_id}/file?ticket={ticket}",
+        )
+
+    @app.post("/api/jobs/{job_id}/save-local", response_model=SaveLocalResponse)
+    async def save_job_local(job: JobRecord = Depends(_require_job_access)) -> SaveLocalResponse:
+        if not cfg.local_mode and cfg.save_dir is None:
+            raise HTTPException(status_code=403, detail="Direct local saving is only enabled in local helper mode.")
+        try:
+            save_root, relpaths = manager.save_job_to_save_dir(job.job_id)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail="Completed output not available for this job.") from exc
+        return SaveLocalResponse(
+            saved_count=len(relpaths),
+            directory_name=save_root.name,
+            relative_paths=relpaths,
+        )
 
     @app.api_route("/api/jobs/{job_id}/download", methods=["GET", "HEAD"])
     async def download_job_output(
         request: Request,
         job_id: str,
         token: str | None = Query(default=None),
+        ticket: str | None = Query(default=None),
         bundle: str | None = Query(default=None),
     ) -> Response:
-        supplied = _extract_job_token(request, token)
         force_zip = bundle == "zip"
-        try:
-            file_path, filename, mime_type, token_hash = manager.prepare_download_target(
-                job_id,
-                supplied,
-                force_zip=force_zip,
-            )
-        except LinkAlreadyConsumedError:
-            return _error_response(
-                410,
-                "LINK_CONSUMED",
-                "This one-time download link has already been used and deleted from the server.",
-                title="Download link expired",
-                hint="Start a new download if you need another copy.",
-            )
-        except PermissionError as exc:
-            raise HTTPException(status_code=403, detail="Unauthorized job access.") from exc
-        except FileNotFoundError as exc:
-            raise HTTPException(status_code=404, detail="Completed output not available for this job.") from exc
+        ticket_valid = bool(ticket and ticket_store.verify(job_id, ticket))
+        token_hash: str | None = None
+
+        if ticket_valid:
+            target = manager.get_download_target(job_id, force_zip=force_zip)
+            if target is None or not target[0].is_file():
+                raise HTTPException(status_code=404, detail="Completed output not available for this job.")
+            file_path, filename, mime_type = target
+        else:
+            supplied = _extract_job_token(request, token)
+            try:
+                file_path, filename, mime_type, token_hash = manager.prepare_download_target(
+                    job_id,
+                    supplied,
+                    force_zip=force_zip,
+                )
+            except LinkAlreadyConsumedError:
+                return _error_response(
+                    410,
+                    "LINK_CONSUMED",
+                    "This one-time download link has already been used and deleted from the server.",
+                    title="Download link expired",
+                    hint="Start a new download if you need another copy.",
+                )
+            except PermissionError as exc:
+                raise HTTPException(status_code=403, detail="Unauthorized job access.") from exc
+            except FileNotFoundError as exc:
+                raise HTTPException(status_code=404, detail="Completed output not available for this job.") from exc
 
         file_size = file_path.stat().st_size
         base_headers = {
@@ -437,7 +632,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     yield chunk
                 completed_full_stream = file_size > 0 and offset >= file_size
             finally:
-                if completed_full_stream:
+                # In local mode, keep outputs available across HEAD/Range/retries for the full grace TTL.
+                if completed_full_stream and not cfg.local_mode and token_hash is not None:
                     manager.mark_download_consumed(job_id, token_hash)
 
         return StreamingResponse(
@@ -451,9 +647,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/api/jobs/{job_id}/file")
     async def download_single_file(
-        job: JobRecord = Depends(_require_job_access),
+        request: Request,
+        job_id: str,
+        token: str | None = Query(default=None),
+        ticket: str | None = Query(default=None),
         path: str = Query(..., min_length=1, max_length=400),
     ) -> FileResponse:
+        ticket_valid = bool(ticket and ticket_store.verify(job_id, ticket))
+        if not ticket_valid:
+            supplied = _extract_job_token(request, token)
+            if not manager.verify_job_token(job_id, supplied):
+                raise HTTPException(status_code=403, detail="Unauthorized job access.")
+        job = manager.get_job(job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="Job not found.")
         resolved = manager.get_single_output_file(job.job_id, path)
         if resolved is None:
             raise HTTPException(status_code=404, detail="Output file not found.")
@@ -471,6 +678,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/api/thumbnail")
     async def proxy_thumbnail(url: str = Query(..., min_length=8, max_length=2048)) -> Response:
+        parsed_thumb = urlparse(url)
+        thumb_headers = {"User-Agent": _BROWSER_UA}
+        if parsed_thumb.scheme in ("http", "https") and parsed_thumb.netloc:
+            thumb_headers["Referer"] = f"{parsed_thumb.scheme}://{parsed_thumb.netloc}/"
         async with httpx.AsyncClient(
             timeout=10.0,
             follow_redirects=False,
@@ -479,7 +690,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             limits=httpx.Limits(max_connections=40, max_keepalive_connections=20),
         ) as client:
             try:
-                _final_url, resp = await resolve_safe_redirect_async(url, client, method="GET")
+                _final_url, resp = await resolve_safe_redirect_async(
+                    url,
+                    client,
+                    method="GET",
+                    headers=thumb_headers,
+                )
             except UnsafeURLError:
                 raise
             except httpx.HTTPError as exc:
@@ -504,10 +720,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             content=data,
             media_type=ctype,
             headers={
-                "Cache-Control": "public, max-age=3600",
+                "Cache-Control": "private, max-age=3600",
                 "X-Content-Type-Options": "nosniff",
             },
         )
+
+    if cfg.ui_dir and cfg.ui_dir.is_dir():
+        app.mount("/", StaticFiles(directory=str(cfg.ui_dir), html=True), name="ui")
 
     return app
 
