@@ -137,6 +137,7 @@ export interface CreateJobRequest {
   embed_subtitles: boolean;
   clip_start?: string;
   clip_end?: string;
+  cookies_txt?: string;
   organization: OrganizationConfig;
 }
 
@@ -219,4 +220,54 @@ export interface DirectStreamState {
   filename?: string;
   blobUrl?: string;
   error?: StructuredErrorDetail | null;
+}
+
+export interface HelperHealthResponse {
+  status: string;
+  protocol?: number;
+}
+
+export interface HelperInfoResponse {
+  status: string;
+  protocol: number;
+  helper_version: string;
+  ytdlp_version: string;
+  ffmpeg_available: boolean;
+  ffprobe_available: boolean;
+  deno_available: boolean;
+  node_available: boolean;
+  aria2c_available: boolean;
+  pot_configured: boolean;
+  local_mode: boolean;
+  save_dir_name?: string | null;
+}
+
+export interface DownloadTicketResponse {
+  ticket: string;
+  expires_at: string;
+  download_url: string;
+  file_url_base: string;
+}
+
+export interface SaveLocalResponse {
+  saved_count: number;
+  directory_name: string;
+  relative_paths: string[];
+}
+
+export type HelperSetupReason =
+  | "not_running"
+  | "pairing_needed"
+  | "permission_blocked"
+  | "safari_unsupported"
+  | "outdated_protocol";
+
+export interface HelperConnectionState {
+  status: "idle" | "checking" | "connected" | HelperSetupReason;
+  port: number;
+  baseUrl: string;
+  sameOrigin: boolean;
+  info: HelperInfoResponse | null;
+  protocol: number | null;
+  message: string | null;
 }

@@ -1,9 +1,25 @@
 "use client";
 
-import { ClipboardPaste, Link2, Loader2, Upload, X } from "lucide-react";
-import { useState, type FormEvent, type KeyboardEvent } from "react";
+import {
+  ChevronDown,
+  ClipboardPaste,
+  Cookie,
+  FileUp,
+  Link2,
+  Loader2,
+  Upload,
+  X,
+} from "lucide-react";
+import {
+  useRef,
+  useState,
+  type ChangeEvent,
+  type FormEvent,
+  type KeyboardEvent,
+} from "react";
 import { ErrorAlertCard } from "@/components/ErrorAlertCard";
 import { PlatformLogoStrip } from "@/components/PlatformLogos";
+import { MAX_COOKIES_TXT_BYTES, isHelperMode } from "@/lib/helper-config";
 import type { StructuredErrorDetail } from "@/lib/types";
 
 export type IntakeMode = "link" | "local";
@@ -18,6 +34,8 @@ interface StreamIntakeProps {
   isWakingEngine: boolean;
   error: StructuredErrorDetail | null;
   onClearError: () => void;
+  cookiesTxt?: string;
+  onChangeCookiesTxt?: (next: string) => void;
 }
 
 export function StreamIntake({
@@ -30,10 +48,18 @@ export function StreamIntake({
   isWakingEngine,
   error,
   onClearError,
+  cookiesTxt = "",
+  onChangeCookiesTxt,
 }: StreamIntakeProps) {
+  const helperMode = isHelperMode();
   const [touched, setTouched] = useState(false);
+  const [cookiesOpen, setCookiesOpen] = useState(false);
+  const [cookiesError, setCookiesError] = useState<string | null>(null);
+  const cookieFileRef = useRef<HTMLInputElement>(null);
 
   const trimmed = url.trim();
+  const hasCookies = Boolean(helperMode && cookiesTxt.trim());
+  const cookiesByteCount = hasCookies ? new TextEncoder().encode(cookiesTxt).byteLength : 0;
   const isInvalidSyntax =
     touched && trimmed.length > 0 && !/^https?:\/\/\S+$/i.test(trimmed);
 
@@ -52,6 +78,40 @@ export function StreamIntake({
     setTouched(true);
     if (!trimmed || !/^https?:\/\/\S+$/i.test(trimmed)) return;
     onInspect(trimmed);
+  }
+
+  function handleClearCookies() {
+    onChangeCookiesTxt?.("");
+    setCookiesError(null);
+    if (cookieFileRef.current) {
+      cookieFileRef.current.value = "";
+    }
+  }
+
+  function handleCookiesTextChange(next: string) {
+    const bytes = new TextEncoder().encode(next).byteLength;
+    if (bytes > MAX_COOKIES_TXT_BYTES) {
+      setCookiesError("cookies.txt exceeds the 512 KB limit.");
+      return;
+    }
+    setCookiesError(null);
+    onChangeCookiesTxt?.(next);
+  }
+
+  async function handleCookiesFileChange(e: ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (file.size > MAX_COOKIES_TXT_BYTES) {
+      setCookiesError("Selected file exceeds the 512 KB limit.");
+      e.target.value = "";
+      return;
+    }
+    try {
+      const content = await file.text();
+      handleCookiesTextChange(content);
+    } catch {
+      setCookiesError("Could not read the selected cookies.txt file.");
+    }
   }
 
   async function handlePaste() {
@@ -209,6 +269,109 @@ export function StreamIntake({
             </div>
 
             <PlatformLogoStrip />
+
+            {helperMode ? (
+              <div className="pt-1">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    aria-expanded={cookiesOpen}
+                    onClick={() => setCookiesOpen((prev) => !prev)}
+                    className="inline-flex items-center gap-1.5 text-xs font-medium text-[#475569] hover:text-[#0f172a] transition-colors duration-150 cursor-pointer"
+                  >
+                    <Cookie size={14} aria-hidden="true" className="text-[#64748b]" />
+                    <span>Optional: cookies.txt (local only)</span>
+                    <ChevronDown
+                      size={14}
+                      aria-hidden="true"
+                      className={`text-[#64748b] transition-transform duration-150 ${
+                        cookiesOpen ? "rotate-180" : ""
+                      }`}
+                    />
+                  </button>
+
+                  {hasCookies ? (
+                    <div className="inline-flex items-center gap-2 text-xs">
+                      <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-[#f0fdf4] border border-[#bbf7d0] text-[#15803d] font-medium tabular-nums">
+                        Loaded ({Math.max(1, Math.round(cookiesByteCount / 1024))} KB · memory only)
+                      </span>
+                      <button
+                        type="button"
+                        onClick={handleClearCookies}
+                        className="text-xs font-medium text-[#b91c1c] hover:underline cursor-pointer"
+                      >
+                        Clear cookies
+                      </button>
+                    </div>
+                  ) : null}
+                </div>
+
+                {cookiesOpen ? (
+                  <div className="dl-reveal mt-2.5 rounded-xl border border-[#e2e8f0] bg-[#f8fafc] p-3.5 space-y-2.5 text-left">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <label
+                        htmlFor="cookies-txt-input"
+                        className="text-xs font-medium text-[#334155]"
+                      >
+                        Netscape cookies.txt content (never stored in browser storage or history)
+                      </label>
+                      <div className="flex items-center gap-2">
+                        <input
+                          ref={cookieFileRef}
+                          type="file"
+                          accept=".txt,text/plain"
+                          onChange={(e) => void handleCookiesFileChange(e)}
+                          className="sr-only"
+                          id="cookies-file-input"
+                        />
+                        <label
+                          htmlFor="cookies-file-input"
+                          className="inline-flex items-center gap-1.5 min-h-[30px] px-2.5 rounded-lg border border-[#e2e8f0] bg-white hover:bg-[#f1f5f9] text-xs font-medium text-[#334155] transition-colors duration-150 cursor-pointer"
+                        >
+                          <FileUp size={13} aria-hidden="true" />
+                          <span>Load file</span>
+                        </label>
+                        {hasCookies ? (
+                          <button
+                            type="button"
+                            onClick={handleClearCookies}
+                            className="inline-flex items-center gap-1 min-h-[30px] px-2.5 rounded-lg border border-[#fecaca] bg-white hover:bg-[#fef2f2] text-xs font-medium text-[#b91c1c] transition-colors duration-150 cursor-pointer"
+                          >
+                            <X size={13} aria-hidden="true" />
+                            <span>Reset</span>
+                          </button>
+                        ) : null}
+                      </div>
+                    </div>
+
+                    <textarea
+                      id="cookies-txt-input"
+                      rows={4}
+                      spellCheck={false}
+                      autoComplete="off"
+                      placeholder={"# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t..."}
+                      value={cookiesTxt}
+                      onChange={(e) => handleCookiesTextChange(e.target.value)}
+                      className="w-full rounded-lg border border-[#e2e8f0] bg-white px-3 py-2 text-xs font-mono text-[#0f172a] placeholder:text-[#94a3b8] focus:outline-none focus:border-[#2563eb] resize-y"
+                    />
+
+                    {cookiesError ? (
+                      <p role="alert" className="text-xs text-[#b91c1c]">
+                        {cookiesError}
+                      </p>
+                    ) : null}
+
+                    <p className="text-[11px] text-[#475569] leading-relaxed">
+                      Kept in memory only and sent directly to your local helper on 127.0.0.1.{" "}
+                      <span className="font-medium text-[#334155]">Windows note:</span>{" "}
+                      Chrome, Edge, and Brave use App-Bound Encryption on Windows, so automatic browser cookie extraction cannot decrypt them. Use Firefox or export cookies with the{" "}
+                      <span className="font-medium text-[#334155]">Get cookies.txt LOCALLY</span>{" "}
+                      extension.
+                    </p>
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
           </form>
 
           {activeError ? (
