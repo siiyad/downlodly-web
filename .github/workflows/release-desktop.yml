@@ -206,6 +206,7 @@ jobs:
           MATRIX_LABEL: ${{ matrix.label }}
           UPDATER_ENABLED: ${{ steps.updater-sign.outputs.enabled }}
         run: |
+          set -euo pipefail
           mkdir -p "artifacts/${MATRIX_LABEL}"
           BUNDLE_DIR="desktop/src-tauri/target/${{ matrix.target }}/release/bundle"
           APP_VERSION="$(node -p "require('./desktop/src-tauri/tauri.conf.json').version")"
@@ -224,18 +225,31 @@ jobs:
             fi
             for archive in "artifacts/${MATRIX_LABEL}"/*.app.tar.gz; do
               [ -f "${archive}" ] || continue
-              NEW_NAME="Downlodly_${APP_VERSION}_${ARCH_SUFFIX}.app.tar.gz"
-              mv -f "${archive}" "artifacts/${MATRIX_LABEL}/${NEW_NAME}"
-              if [ -f "${archive}.sig" ]; then
-                mv -f "${archive}.sig" "artifacts/${MATRIX_LABEL}/${NEW_NAME}.sig"
+              NEW_PATH="artifacts/${MATRIX_LABEL}/Downlodly_${APP_VERSION}_${ARCH_SUFFIX}.app.tar.gz"
+              if [ "${archive}" != "${NEW_PATH}" ]; then
+                mv -f "${archive}" "${NEW_PATH}"
+                if [ -f "${archive}.sig" ]; then
+                  mv -f "${archive}.sig" "${NEW_PATH}.sig"
+                fi
               fi
             done
+          fi
 
-            if [ "${UPDATER_ENABLED}" = "true" ]; then
-              mapfile -t archives < <(find "artifacts/${MATRIX_LABEL}" -maxdepth 1 -type f -name "*.app.tar.gz" -print)
-              mapfile -t signatures < <(find "artifacts/${MATRIX_LABEL}" -maxdepth 1 -type f -name "*.app.tar.gz.sig" -print)
-              if [ "${#archives[@]}" -ne 1 ] || [ "${#signatures[@]}" -ne 1 ]; then
-                echo "Expected exactly one signed macOS updater archive, found ${#archives[@]} archives and ${#signatures[@]} signatures:"
+          if [ "${UPDATER_ENABLED}" = "true" ]; then
+            SIG_COUNT="$(find "artifacts/${MATRIX_LABEL}" -maxdepth 1 -type f -name "*.sig" | wc -l | tr -d ' ')"
+            if [ "${SIG_COUNT}" -eq 0 ]; then
+              echo "::error::Updater signing was enabled, but no .sig artifacts were collected for ${MATRIX_LABEL}."
+              exit 1
+            fi
+            if [ "${MATRIX_LABEL}" = "macos-arm64" ] || [ "${MATRIX_LABEL}" = "macos-x64" ]; then
+              ARCH_SUFFIX="aarch64"
+              if [ "${MATRIX_LABEL}" = "macos-x64" ]; then
+                ARCH_SUFFIX="x64"
+              fi
+              ARCHIVE_COUNT="$(find "artifacts/${MATRIX_LABEL}" -maxdepth 1 -type f -name "*.app.tar.gz" | wc -l | tr -d ' ')"
+              SIG_ARCHIVE_COUNT="$(find "artifacts/${MATRIX_LABEL}" -maxdepth 1 -type f -name "*.app.tar.gz.sig" | wc -l | tr -d ' ')"
+              if [ "${ARCHIVE_COUNT}" -ne 1 ] || [ "${SIG_ARCHIVE_COUNT}" -ne 1 ] || [ ! -f "artifacts/${MATRIX_LABEL}/Downlodly_${APP_VERSION}_${ARCH_SUFFIX}.app.tar.gz.sig" ]; then
+                echo "::error::Expected exactly one signed macOS updater archive Downlodly_${APP_VERSION}_${ARCH_SUFFIX}.app.tar.gz(.sig), found ${ARCHIVE_COUNT} archives and ${SIG_ARCHIVE_COUNT} signatures."
                 find "artifacts/${MATRIX_LABEL}" -maxdepth 1 -type f -print
                 exit 1
               fi
