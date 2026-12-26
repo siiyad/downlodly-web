@@ -37,18 +37,15 @@ export interface DesktopDownloadOption {
   postClickNote: string;
 }
 
-// Keep exact `desktop-v1.0.0` asset names until `desktop-v1.0.1` publishes the
-// stable unversioned copies configured in `.github/workflows/release-desktop.yml`
-// (`Downlodly-Windows-x64-Setup.exe`, `Downlodly-macOS-Apple-Silicon.dmg`,
-// `Downlodly-macOS-Intel.dmg`, `Downlodly-Linux-x64.AppImage`).
+// Stable unversioned asset names published by `.github/workflows/release-desktop.yml`.
 export const DESKTOP_DOWNLOAD_OPTIONS: readonly DesktopDownloadOption[] = [
   {
     id: "windows-x64",
     os: "windows",
     label: "Download for Windows",
     shortLabel: "Windows",
-    filename: "Downlodly_1.0.0_x64-setup.exe",
-    url: `${DESKTOP_DOWNLOAD_BASE_URL}/Downlodly_1.0.0_x64-setup.exe`,
+    filename: "Downlodly-Windows-x64-Setup.exe",
+    url: `${DESKTOP_DOWNLOAD_BASE_URL}/Downlodly-Windows-x64-Setup.exe`,
     postClickNote:
       "Opening Downlodly... If Windows asks, click More info → Run anyway.",
   },
@@ -57,8 +54,8 @@ export const DESKTOP_DOWNLOAD_OPTIONS: readonly DesktopDownloadOption[] = [
     os: "macos",
     label: "Download for macOS",
     shortLabel: "Mac (Apple Silicon)",
-    filename: "Downlodly_1.0.0_aarch64.dmg",
-    url: `${DESKTOP_DOWNLOAD_BASE_URL}/Downlodly_1.0.0_aarch64.dmg`,
+    filename: "Downlodly-macOS-Apple-Silicon.dmg",
+    url: `${DESKTOP_DOWNLOAD_BASE_URL}/Downlodly-macOS-Apple-Silicon.dmg`,
     postClickNote:
       "Opening Downlodly... Open the downloaded file and drag Downlodly into Applications.",
   },
@@ -67,8 +64,8 @@ export const DESKTOP_DOWNLOAD_OPTIONS: readonly DesktopDownloadOption[] = [
     os: "macos",
     label: "Download for macOS",
     shortLabel: "Mac (Intel)",
-    filename: "Downlodly_1.0.0_x64.dmg",
-    url: `${DESKTOP_DOWNLOAD_BASE_URL}/Downlodly_1.0.0_x64.dmg`,
+    filename: "Downlodly-macOS-Intel.dmg",
+    url: `${DESKTOP_DOWNLOAD_BASE_URL}/Downlodly-macOS-Intel.dmg`,
     postClickNote:
       "Opening Downlodly... Open the downloaded file and drag Downlodly into Applications.",
   },
@@ -77,8 +74,8 @@ export const DESKTOP_DOWNLOAD_OPTIONS: readonly DesktopDownloadOption[] = [
     os: "linux",
     label: "Download for Linux",
     shortLabel: "Linux",
-    filename: "Downlodly_1.0.0_amd64.AppImage",
-    url: `${DESKTOP_DOWNLOAD_BASE_URL}/Downlodly_1.0.0_amd64.AppImage`,
+    filename: "Downlodly-Linux-x64.AppImage",
+    url: `${DESKTOP_DOWNLOAD_BASE_URL}/Downlodly-Linux-x64.AppImage`,
     postClickNote:
       "Opening Downlodly... Allow executing the AppImage as a program to launch it.",
   },
