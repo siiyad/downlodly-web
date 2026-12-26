@@ -1452,6 +1452,7 @@ def test_ffmpeg_watchdog_timeout_prevents_hang(tmp_path: Path) -> None:
     from app.job_manager import ClassifiedJobError
 
     class StuckProc:
+        pid = -1
         returncode = None
         stderr = None
 
@@ -1471,7 +1472,10 @@ def test_ffmpeg_watchdog_timeout_prevents_hang(tmp_path: Path) -> None:
     src.write_bytes(b"fake")
     dest = tmp_path / "out.mp4"
 
-    with patch("app.job_manager.subprocess.Popen", return_value=StuckProc()):
+    with (
+        patch("app.job_manager.subprocess.Popen", return_value=StuckProc()),
+        patch("app.job_manager.os.getpgid", create=True, side_effect=OSError("mocked")),
+    ):
         with pytest.raises(ClassifiedJobError) as exc_info:
             _run_ffmpeg_convert(
                 source_path=src,
