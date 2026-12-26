@@ -1,8 +1,12 @@
 mod config;
 mod helper_manager;
+mod updater;
+mod ytdlp_check;
 
 use crate::config::downloads_dir;
-use crate::helper_manager::{HelperManager, SetupSnapshot};
+use crate::helper_manager::{ActiveDownloadState, HelperManager, SetupSnapshot};
+use crate::updater::{spawn_update_check, UpdateCoordinator};
+use crate::ytdlp_check::{clear_outdated_state, spawn_ytdlp_outdated_check, DEFAULT_UPDATE_MENU_LABEL};
 use std::fs;
 use std::sync::Arc;
 use std::thread;
@@ -11,7 +15,7 @@ use tauri::path::BaseDirectory;
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, RunEvent, WindowEvent};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt as AutostartManagerExt};
-use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use tauri_plugin_opener::OpenerExt;
 
 fn focus_main_window(app: &AppHandle) {
@@ -86,6 +90,7 @@ fn open_downloads_folder(app: AppHandle) {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let helper_manager = Arc::new(HelperManager::new());
+    let update_coordinator = Arc::new(UpdateCoordinator::new());
     let helper_for_exit = Arc::clone(&helper_manager);
     let helper_for_close = Arc::clone(&helper_manager);
 
@@ -100,7 +105,9 @@ pub fn run() {
         .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, None))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(Arc::clone(&helper_manager))
+        .manage(Arc::clone(&update_coordinator))
         .invoke_handler(tauri::generate_handler![
             get_setup_state,
             retry_setup,
@@ -125,7 +132,10 @@ pub fn run() {
             let downloads_item =
                 MenuItemBuilder::with_id("downloads", "Open Downloads Folder").build(app)?;
             let sep1 = PredefinedMenuItem::separator(app)?;
-            let update_item = MenuItemBuilder::with_id("update_ytdlp", "Update yt-dlp").build(app)?;
+            let check_updates_item =
+                MenuItemBuilder::with_id("check_updates", "Check for Updates").build(app)?;
+            let update_item =
+                MenuItemBuilder::with_id("update_ytdlp", DEFAULT_UPDATE_MENU_LABEL).build(app)?;
             let autostart_item = CheckMenuItemBuilder::with_id("autostart", "Launch at Login")
                 .checked(autostart_checked)
                 .build(app)?;
@@ -138,6 +148,7 @@ pub fn run() {
                     &open_item,
                     &downloads_item,
                     &sep1,
+                    &check_updates_item,
                     &update_item,
                     &autostart_item,
                     &restart_item,
@@ -147,7 +158,10 @@ pub fn run() {
                 .build()?;
 
             let mgr_menu = Arc::clone(&helper_manager);
+            let updater_menu = Arc::clone(&update_coordinator);
             let autostart_toggle_item = autostart_item.clone();
+            let update_ytdlp_menu_item = update_item.clone();
+            let update_ytdlp_bg_item = update_item.clone();
 
             let mut tray_builder = TrayIconBuilder::new()
                 .menu(&tray_menu)
@@ -166,25 +180,61 @@ pub fn run() {
                 .on_menu_event(move |app, event| match event.id().as_ref() {
                     "open" => focus_main_window(app),
                     "downloads" => open_downloads_dir(app),
+                    "check_updates" => {
+                        spawn_update_check(
+                            app.clone(),
+                            Arc::clone(&mgr_menu),
+                            Arc::clone(&updater_menu),
+                            true,
+                            spawn_bootstrap,
+                        );
+                    }
                     "update_ytdlp" => {
                         let app_handle = app.clone();
                         let mgr = Arc::clone(&mgr_menu);
-                        thread::spawn(move || match mgr.update_ytdlp() {
-                            Ok(msg) => {
-                                app_handle
-                                    .dialog()
-                                    .message(msg)
-                                    .title("Downlodly — Update Complete")
-                                    .kind(MessageDialogKind::Info)
-                                    .show(|_| {});
+                        let item_handle = update_ytdlp_menu_item.clone();
+                        thread::spawn(move || {
+                            match mgr.active_download_state() {
+                                ActiveDownloadState::Active(count) => {
+                                    app_handle
+                                        .dialog()
+                                        .message(format!(
+                                            "{count} download(s) currently running. Wait until downloads finish before updating yt-dlp."
+                                        ))
+                                        .title("Downlodly — Download in Progress")
+                                        .kind(MessageDialogKind::Warning)
+                                        .show(|_| {});
+                                    return;
+                                }
+                                ActiveDownloadState::Unknown => {
+                                    app_handle
+                                        .dialog()
+                                        .message("Could not verify whether a download is running. Wait a moment and try again.")
+                                        .title("Downlodly — Please Wait")
+                                        .kind(MessageDialogKind::Warning)
+                                        .show(|_| {});
+                                    return;
+                                }
+                                ActiveDownloadState::Idle => {}
                             }
-                            Err(err) => {
-                                app_handle
-                                    .dialog()
-                                    .message(err)
-                                    .title("Downlodly — Update Failed")
-                                    .kind(MessageDialogKind::Error)
-                                    .show(|_| {});
+                            match mgr.update_ytdlp() {
+                                Ok(msg) => {
+                                    clear_outdated_state(&item_handle);
+                                    app_handle
+                                        .dialog()
+                                        .message(msg)
+                                        .title("Downlodly — Update Complete")
+                                        .kind(MessageDialogKind::Info)
+                                        .show(|_| {});
+                                }
+                                Err(err) => {
+                                    app_handle
+                                        .dialog()
+                                        .message(err)
+                                        .title("Downlodly — Update Failed")
+                                        .kind(MessageDialogKind::Error)
+                                        .show(|_| {});
+                                }
                             }
                         });
                     }
@@ -213,6 +263,35 @@ pub fn run() {
                         let app_handle = app.clone();
                         let mgr = Arc::clone(&mgr_menu);
                         thread::spawn(move || {
+                            match mgr.active_download_state() {
+                                ActiveDownloadState::Active(count) => {
+                                    app_handle
+                                        .dialog()
+                                        .message(format!(
+                                            "{count} download(s) currently running. Wait for them to finish before restarting the helper."
+                                        ))
+                                        .title("Downlodly — Download in Progress")
+                                        .kind(MessageDialogKind::Warning)
+                                        .show(|_| {});
+                                    return;
+                                }
+                                ActiveDownloadState::Unknown => {
+                                    let proceed = app_handle
+                                        .dialog()
+                                        .message("Could not verify whether a download is running. Restart the helper anyway?")
+                                        .title("Downlodly — Restart Helper")
+                                        .kind(MessageDialogKind::Warning)
+                                        .buttons(MessageDialogButtons::OkCancelCustom(
+                                            "Restart".to_string(),
+                                            "Cancel".to_string(),
+                                        ))
+                                        .blocking_show();
+                                    if !proceed {
+                                        return;
+                                    }
+                                }
+                                ActiveDownloadState::Idle => {}
+                            }
                             mgr.stop();
                             spawn_bootstrap(app_handle, mgr);
                         });
@@ -230,6 +309,18 @@ pub fn run() {
             tray_builder.build(app)?;
 
             spawn_bootstrap(app.handle().clone(), Arc::clone(&helper_manager));
+            spawn_update_check(
+                app.handle().clone(),
+                Arc::clone(&helper_manager),
+                Arc::clone(&update_coordinator),
+                false,
+                spawn_bootstrap,
+            );
+            spawn_ytdlp_outdated_check(
+                app.handle().clone(),
+                Arc::clone(&helper_manager),
+                update_ytdlp_bg_item,
+            );
             Ok(())
         })
         .build(tauri::generate_context!())

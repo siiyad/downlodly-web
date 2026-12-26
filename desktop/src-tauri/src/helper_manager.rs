@@ -7,8 +7,9 @@ use crate::config::{
 use reqwest::blocking::Client;
 use serde::Serialize;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::fs;
-use std::io::{BufRead, BufReader, Cursor};
+use std::io::{BufRead, BufReader, Cursor, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -61,6 +62,13 @@ struct InnerState {
     snapshot: SetupSnapshot,
     logs: Vec<String>,
     secret: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActiveDownloadState {
+    Idle,
+    Active(u64),
+    Unknown,
 }
 
 pub struct HelperManager {
@@ -258,9 +266,9 @@ impl HelperManager {
 
         // Step 3: Install or refresh `downlodly-helper` inside the venv.
         let helper_bin = venv_helper_bin();
-        let (install_source, stamp) = resolve_install_source(wheels_dir);
+        let (install_source, stamp, reinstall_helper_only) = resolve_install_source(wheels_dir);
         let current_stamp = fs::read_to_string(install_stamp_path()).unwrap_or_default();
-        if !helper_bin.is_file() || current_stamp.trim() != stamp.trim() {
+        if stamp_needs_reinstall(helper_bin.is_file(), &current_stamp, &stamp) {
             self.update_state(
                 SetupPhase::InstallingHelper,
                 64,
@@ -269,8 +277,10 @@ impl HelperManager {
                 None,
                 &emit,
             );
-            install_helper(&uv_bin, &py_exe, &install_source, self)?;
-            let _ = fs::write(install_stamp_path(), &stamp);
+            install_helper(&uv_bin, &py_exe, &install_source, reinstall_helper_only, self)?;
+            if let Err(err) = write_install_stamp(&install_stamp_path(), &stamp) {
+                self.push_log(format!("Could not save helper install stamp: {err}"));
+            }
         } else {
             self.push_log("Helper environment already up to date.");
         }
@@ -434,6 +444,73 @@ impl HelperManager {
             &emit,
         );
         Err(msg)
+    }
+
+    pub fn is_child_alive(&self) -> bool {
+        if let Ok(mut g) = self.inner.lock() {
+            if let Some(ch) = g.child.as_mut() {
+                match ch.try_wait() {
+                    Ok(None) => return true,
+                    Ok(Some(_)) => {
+                        g.child = None;
+                        return false;
+                    }
+                    Err(_) => return true,
+                }
+            }
+        }
+        false
+    }
+
+    fn fetch_helper_info(&self) -> Option<Value> {
+        let token = self
+            .inner
+            .lock()
+            .ok()
+            .and_then(|g| g.secret.clone())
+            .or_else(|| load_or_create_pairing_token(&config_path()).ok())?;
+        let client = Client::builder()
+            .timeout(Duration::from_millis(1200))
+            .build()
+            .ok()?;
+        let info_url = format!("http://{STRICT_BIND_HOST}:{DEFAULT_HELPER_PORT}/api/info");
+        let resp = client
+            .get(&info_url)
+            .header("Authorization", format!("Bearer {token}"))
+            .send()
+            .ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        resp.json::<Value>().ok()
+    }
+
+    pub fn active_download_state(&self) -> ActiveDownloadState {
+        if let Some(info) = self.fetch_helper_info() {
+            if let Some(active) = info.get("active_jobs").and_then(|v| v.as_u64()) {
+                return if active > 0 {
+                    ActiveDownloadState::Active(active)
+                } else {
+                    ActiveDownloadState::Idle
+                };
+            }
+            // Older helper without `active_jobs`: fail safe rather than killing an unknown job.
+            return ActiveDownloadState::Unknown;
+        }
+        if self.is_child_alive() {
+            ActiveDownloadState::Unknown
+        } else {
+            ActiveDownloadState::Idle
+        }
+    }
+
+    pub fn installed_ytdlp_version(&self) -> Option<String> {
+        let info = self.fetch_helper_info()?;
+        let version = info.get("ytdlp_version")?.as_str()?.trim();
+        if version.is_empty() || version == "unknown" {
+            return None;
+        }
+        Some(version.to_string())
     }
 
     pub fn stop(&self) {
@@ -602,11 +679,87 @@ fn hidden_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
     cmd
 }
 
-fn resolve_install_source(wheels_dir: Option<&Path>) -> (String, String) {
+fn compute_file_sha256(path: &Path) -> Result<String, std::io::Error> {
+    let mut file = fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 65536];
+    loop {
+        let read = file.read(&mut buf)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buf[..read]);
+    }
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        use std::fmt::Write;
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    Ok(hex)
+}
+
+fn build_wheel_stamp(wheel_path: &Path) -> String {
+    let name = wheel_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("bundled-wheel");
+    match compute_file_sha256(wheel_path) {
+        Ok(hash) => format!("wheel:{name}:sha256:{hash}"),
+        Err(_) => {
+            let len = fs::metadata(wheel_path).map(|m| m.len()).unwrap_or(0);
+            format!("wheel:{name}:len:{len}")
+        }
+    }
+}
+
+fn stamp_needs_reinstall(helper_bin_exists: bool, current_stamp: &str, desired_stamp: &str) -> bool {
+    !helper_bin_exists || current_stamp.trim() != desired_stamp.trim()
+}
+
+fn write_install_stamp(path: &Path, stamp: &str) -> Result<(), std::io::Error> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension("tmp");
+    fs::write(&tmp, stamp)?;
+    fs::rename(&tmp, path)
+}
+
+fn helper_install_args(
+    py_exe: &Path,
+    source: &str,
+    reinstall_helper_only: bool,
+) -> Vec<String> {
+    let mut args = vec![
+        "pip".to_string(),
+        "install".to_string(),
+        "--python".to_string(),
+        py_exe.to_string_lossy().to_string(),
+    ];
+    if reinstall_helper_only {
+        // Reinstall only `downlodly-helper` so rebuilt wheels with the same version string
+        // always replace the old package while preserving a newer user-updated `yt-dlp`.
+        args.push("--reinstall-package".to_string());
+        args.push("downlodly-helper".to_string());
+    } else {
+        args.push("--upgrade".to_string());
+    }
+    args.push(source.to_string());
+    args
+}
+
+fn resolve_install_source(wheels_dir: Option<&Path>) -> (String, String, bool) {
     if let Ok(override_src) = std::env::var("DOWNLODLY_HELPER_SOURCE") {
         let trimmed = override_src.trim();
         if !trimmed.is_empty() {
-            return (trimmed.to_string(), format!("env:{trimmed}"));
+            let path = Path::new(trimmed);
+            let stamp = if path.is_file() && trimmed.ends_with(".whl") {
+                format!("env:{}", build_wheel_stamp(path))
+            } else {
+                format!("env:{trimmed}")
+            };
+            return (trimmed.to_string(), stamp, true);
         }
     }
     if let Some(dir) = wheels_dir {
@@ -623,18 +776,15 @@ fn resolve_install_source(wheels_dir: Option<&Path>) -> (String, String) {
                 .collect();
             wheels.sort();
             if let Some(wheel) = wheels.pop() {
-                let name = wheel
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or("bundled-wheel")
-                    .to_string();
-                return (wheel.to_string_lossy().to_string(), format!("wheel:{name}"));
+                let stamp = build_wheel_stamp(&wheel);
+                return (wheel.to_string_lossy().to_string(), stamp, true);
             }
         }
     }
     (
-        "downlodly-helper>=1.0.0".to_string(),
-        "pypi:downlodly-helper>=1.0.0".to_string(),
+        "downlodly-helper>=1.0.2".to_string(),
+        "pypi:downlodly-helper>=1.0.2".to_string(),
+        false,
     )
 }
 
@@ -768,18 +918,13 @@ fn install_helper(
     uv_bin: &Path,
     py_exe: &Path,
     source: &str,
+    reinstall_helper_only: bool,
     mgr: &HelperManager,
 ) -> Result<(), String> {
     mgr.push_log(format!("Installing downlodly-helper from {source}"));
+    let args = helper_install_args(py_exe, source, reinstall_helper_only);
     let output = hidden_command(uv_bin)
-        .args([
-            "pip",
-            "install",
-            "--python",
-            &py_exe.to_string_lossy(),
-            "--upgrade",
-            source,
-        ])
+        .args(&args)
         .env("PATH", build_augmented_path())
         .output()
         .map_err(|e| format!("Could not invoke uv pip install: {e}"))?;
@@ -794,4 +939,52 @@ fn install_helper(
         return Err("Failed to install downlodly-helper dependencies. Check your internet connection and click Try again.".to_string());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn wheel_stamp_changes_when_bytes_change_with_same_filename() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("downlodly-wheel-test-{nanos}"));
+        fs::create_dir_all(&dir).unwrap();
+        let wheel = dir.join("downlodly_helper-1.0.0-py3-none-any.whl");
+
+        fs::write(&wheel, b"wheel-bytes-v1").unwrap();
+        let stamp_v1 = build_wheel_stamp(&wheel);
+        assert!(stamp_v1.starts_with("wheel:downlodly_helper-1.0.0-py3-none-any.whl:sha256:"));
+
+        fs::write(&wheel, b"wheel-bytes-v2").unwrap();
+        let stamp_v2 = build_wheel_stamp(&wheel);
+        assert_ne!(stamp_v1, stamp_v2);
+
+        // Legacy v1.0.1 stamp without sha256 always triggers reinstall.
+        assert!(stamp_needs_reinstall(
+            true,
+            "wheel:downlodly_helper-1.0.0-py3-none-any.whl",
+            &stamp_v2
+        ));
+        assert!(!stamp_needs_reinstall(true, &stamp_v2, &stamp_v2));
+        assert!(stamp_needs_reinstall(false, &stamp_v2, &stamp_v2));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn wheel_install_args_reinstall_helper_without_forcing_ytdlp_upgrade() {
+        let py = Path::new("/venv/bin/python");
+        let wheel_args = helper_install_args(py, "/wheels/downlodly_helper-1.0.2.whl", true);
+        assert!(wheel_args.contains(&"--reinstall-package".to_string()));
+        assert!(wheel_args.contains(&"downlodly-helper".to_string()));
+        assert!(!wheel_args.contains(&"--upgrade".to_string()));
+
+        let pypi_args = helper_install_args(py, "downlodly-helper>=1.0.2", false);
+        assert!(pypi_args.contains(&"--upgrade".to_string()));
+    }
 }

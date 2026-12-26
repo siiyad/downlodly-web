@@ -1,6 +1,6 @@
 [package]
 name = "downlodly-desktop"
-version = "1.0.1"
+version = "1.0.2"
 description = "Downlodly Desktop — zero-terminal local media downloader shell"
 authors = ["Siyad"]
 license = "MIT"
@@ -25,12 +25,14 @@ rand = "0.8"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.10"
 tar = "0.4"
 url = "2"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [target.'cfg(any(target_os = "macos", windows, target_os = "linux"))'.dependencies]
 tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
+tauri-plugin-updater = "2"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

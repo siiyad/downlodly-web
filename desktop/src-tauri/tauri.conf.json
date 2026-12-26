@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Downlodly",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "identifier": "app.downlodly.desktop",
   "build": {
     "frontendDist": "../bootstrap"
@@ -30,11 +30,18 @@
       "desktop": {
         "schemes": ["downlodly"]
       }
+    },
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEZCNzNDNUQwN0E2M0U2NTcKUldSWDVtTjYwTVZ6KzJteWt2c2VreG9McnFUbWZ6VzJjbFpvRjhSSVZncGIrZDdhcjB6cHllRHkK",
+      "endpoints": [
+        "https://github.com/siiyad/downlodly-web/releases/latest/download/latest.json"
+      ]
     }
   },
   "bundle": {
     "active": true,
     "targets": "all",
+    "createUpdaterArtifacts": true,
     "category": "Utility",
     "shortDescription": "Free local media downloader running on your own connection.",
     "longDescription": "Downlodly Desktop runs the open-source downlodly-helper locally on 127.0.0.1:17860 and serves the Downlodly web UI same-origin with zero terminal setup.",

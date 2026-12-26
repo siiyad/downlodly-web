@@ -195,6 +195,7 @@ def test_host_origin_cors_pna_and_pairing_gates(tmp_path: Path) -> None:
         assert body["pot_configured"] is False
         assert isinstance(body["ytdlp_version"], str) and body["ytdlp_version"]
         assert body["save_dir_name"] == "downloads"
+        assert body["active_jobs"] == 0
 
         # 7. Same-origin helper UI Origin accepted
         same_origin = client.get("/api/info", headers=_auth_headers(origin=_BASE_URL))

@@ -96,6 +96,10 @@ pub fn install_stamp_path() -> PathBuf {
     venv_dir().join(".downlodly_install_stamp")
 }
 
+pub fn ytdlp_check_stamp_path() -> PathBuf {
+    data_dir().join("ytdlp_check.json")
+}
+
 pub fn home_dir() -> PathBuf {
     #[cfg(windows)]
     {

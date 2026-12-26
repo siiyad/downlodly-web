@@ -405,6 +405,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             pot_configured=bool(cfg.effective_pot_url),
             local_mode=cfg.local_mode,
             save_dir_name=cfg.effective_save_dir.name if cfg.local_mode else None,
+            active_jobs=manager.active_count(),
         )
 
     @app.post("/api/probe", response_model=ProbeResponse)

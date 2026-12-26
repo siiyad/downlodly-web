@@ -2037,3 +2037,141 @@ def test_mobile_206_partial_content_multichunk_and_ttl_grace(tmp_path: Path) -> 
         assert r_res.headers["content-range"] == f"bytes 0-{end_idx}/{len(payload)}"
         assert r_res.content == payload[: end_idx + 1]
         assert (settings.jobs_dir / job_id).exists()
+
+
+def test_subtitle_discovery_embedding_and_graceful_fallback(tmp_path: Path) -> None:
+    """Verify subtitle discovery, container-compatible FFmpeg muxing, and non-fatal fallback."""
+    import json
+    import threading
+    from app.job_manager import _embed_subtitles_best_effort, _find_subtitle_files
+
+    stage_dir = tmp_path / "stage"
+    stage_dir.mkdir()
+    srt_en = stage_dir / "source.en.srt"
+    vtt_en = stage_dir / "source.en.vtt"
+    vtt_es = stage_dir / "source.es-orig.vtt"
+    empty_vtt = stage_dir / "source.fr.vtt"
+    unrelated = stage_dir / "other.en.srt"
+
+    srt_content = "1\n00:00:00,000 --> 00:00:01,500\nHello Downlodly\n"
+    vtt_content = "WEBVTT\n\n00:00:00.000 --> 00:00:01.500\nHello Downlodly\n"
+    srt_en.write_text(srt_content, encoding="utf-8")
+    vtt_en.write_text(vtt_content, encoding="utf-8")
+    vtt_es.write_text("WEBVTT\n\n00:00:00.000 --> 00:00:01.500\nHola Downlodly\n", encoding="utf-8")
+    empty_vtt.write_text("", encoding="utf-8")
+    unrelated.write_text(srt_content, encoding="utf-8")
+
+    mp4_subs = _find_subtitle_files(stage_dir, ContainerFormat.MP4)
+    assert [(p.name, lang) for p, lang in mp4_subs] == [
+        ("source.en.srt", "eng"),
+        ("source.es-orig.vtt", "spa"),
+    ]
+    webm_subs = _find_subtitle_files(stage_dir, ContainerFormat.WEBM)
+    assert [(p.name, lang) for p, lang in webm_subs] == [
+        ("source.en.vtt", "eng"),
+        ("source.es-orig.vtt", "spa"),
+    ]
+
+    # Create synthetic video sources for MP4, MKV, and WebM.
+    def _make_video(dest: Path, vcodec: str, acodec: str) -> None:
+        subprocess.run(
+            [
+                "ffmpeg",
+                "-y",
+                "-nostdin",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc=duration=2:size=160x120:rate=24",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:duration=2",
+                "-c:v",
+                vcodec,
+                "-c:a",
+                acodec,
+                str(dest),
+            ],
+            check=True,
+        )
+
+    def _subtitle_codecs(video: Path) -> list[str]:
+        out = subprocess.check_output(
+            [
+                "ffprobe",
+                "-v",
+                "error",
+                "-select_streams",
+                "s",
+                "-show_entries",
+                "stream=codec_name",
+                "-of",
+                "json",
+                str(video),
+            ],
+            text=True,
+        )
+        return [s["codec_name"] for s in json.loads(out).get("streams", [])]
+
+    mp4_file = tmp_path / "video.mp4"
+    _make_video(mp4_file, "libx264", "aac")
+    ok_mp4, msg_mp4 = _embed_subtitles_best_effort(
+        mp4_file,
+        mp4_subs,
+        ContainerFormat.MP4,
+        threading.Event(),
+    )
+    assert ok_mp4 is True and "2 subtitle tracks" in msg_mp4
+    assert _subtitle_codecs(mp4_file) == ["mov_text", "mov_text"]
+    assert not list(tmp_path.glob("*.subtmp*"))
+
+    mkv_file = tmp_path / "video.mkv"
+    _make_video(mkv_file, "libx264", "aac")
+    ok_mkv, msg_mkv = _embed_subtitles_best_effort(
+        mkv_file,
+        [(srt_en, "eng")],
+        ContainerFormat.MKV,
+        threading.Event(),
+    )
+    assert ok_mkv is True and "1 subtitle track" in msg_mkv
+    assert _subtitle_codecs(mkv_file) == ["subrip"]
+
+    webm_file = tmp_path / "video.webm"
+    _make_video(webm_file, "libvpx", "libopus")
+    ok_webm, msg_webm = _embed_subtitles_best_effort(
+        webm_file,
+        [(vtt_en, "eng")],
+        ContainerFormat.WEBM,
+        threading.Event(),
+    )
+    assert ok_webm is True and "1 subtitle track" in msg_webm
+    assert _subtitle_codecs(webm_file) == ["webvtt"]
+
+    # Corrupt subtitle file must never destroy or fail the downloaded video.
+    orig_bytes = mp4_file.read_bytes()
+    bad_sub = stage_dir / "source.bad.srt"
+    bad_sub.write_bytes(b"\x00\xff\xfe not valid subtitles")
+    ok_bad, msg_bad = _embed_subtitles_best_effort(
+        mp4_file,
+        [(bad_sub, "und")],
+        ContainerFormat.MP4,
+        threading.Event(),
+    )
+    assert ok_bad is False
+    assert "skipped" in msg_bad.lower()
+    assert mp4_file.read_bytes() == orig_bytes
+    assert not list(tmp_path.glob("*.subtmp*"))
+
+    # Audio container skips subtitle muxing cleanly.
+    ok_audio, msg_audio = _embed_subtitles_best_effort(
+        tmp_path / "track.mp3",
+        [(srt_en, "eng")],
+        ContainerFormat.MP3,
+        threading.Event(),
+    )
+    assert ok_audio is False
+    assert "skipped" in msg_audio.lower()
