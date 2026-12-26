@@ -1,0 +1,20 @@
+# Optional Cloudflare Pages headers template (Vercel ignores this file).
+#
+# IMPORTANT — Cloudflare Pages 25 MiB per-file limit:
+#   frontend/public/media-engine/core.wasm is 32,232,419 bytes (~30.74 MiB).
+#   Before deploying to Cloudflare Pages, upload core.wasm to Cloudflare R2
+#   (for example: https://assets.your-domain.example/media-engine/core.wasm),
+#   remove it from the Pages output directory, update wasmURL in
+#   frontend/src/lib/local-media.ts to that R2 URL, and add ONLY that exact
+#   R2 origin to connect-src below (never use a wildcard origin).
+
+/*
+  X-Content-Type-Options: nosniff
+  X-Frame-Options: DENY
+  Referrer-Policy: strict-origin-when-cross-origin
+  Permissions-Policy: camera=(), microphone=(), geolocation=()
+  X-DNS-Prefetch-Control: off
+  Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob:; font-src 'self' data:; worker-src 'self' blob:; connect-src 'self' http://127.0.0.1:* http://localhost:*; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'
+
+/media-engine/*
+  Cache-Control: public, max-age=31536000, immutable

@@ -139,7 +139,7 @@ export function HelperSetupCard({
   const meta = REASON_META[reason];
   const port = connection.port;
   const startCmd = getHelperStartCommand(port);
-  const pairCmd = getHelperPairCommand(port);
+  const pairCmd = getHelperPairCommand(port, connection.sameOrigin);
   const serveUiCmd = getHelperServeUiCommand(port);
   const localUiUrl = `http://127.0.0.1:${port}`;
 

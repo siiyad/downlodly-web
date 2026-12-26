@@ -331,10 +331,15 @@ export function getHelperStartCommand(port = DEFAULT_HELPER_PORT): string {
     : `downlodly-helper start --port ${port}`;
 }
 
-export function getHelperPairCommand(port = DEFAULT_HELPER_PORT): string {
-  return port === DEFAULT_HELPER_PORT
-    ? "downlodly-helper pair --open"
-    : `downlodly-helper pair --port ${port} --open`;
+export function getHelperPairCommand(
+  port = DEFAULT_HELPER_PORT,
+  serveUi = false,
+): string {
+  const parts = ["downlodly-helper", "pair"];
+  if (serveUi) parts.push("--serve-ui");
+  if (port !== DEFAULT_HELPER_PORT) parts.push("--port", String(port));
+  parts.push("--open");
+  return parts.join(" ");
 }
 
 export function getHelperServeUiCommand(port = DEFAULT_HELPER_PORT): string {
