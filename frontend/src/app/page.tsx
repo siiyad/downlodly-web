@@ -77,6 +77,7 @@ export default function HomePage() {
   const [helperState, setHelperState] =
     useState<HelperConnectionState>(INITIAL_HELPER_STATE);
   const [pairingError, setPairingError] = useState<string | null>(null);
+  const [showHelperPrompt, setShowHelperPrompt] = useState(false);
   // Memory-only cookies.txt state (never written to localStorage, history, or logs).
   const [cookiesTxt, setCookiesTxt] = useState("");
 
@@ -156,12 +157,17 @@ export default function HomePage() {
   }, []);
 
   const runHelperCheck = useCallback(async (userInitiated: boolean) => {
-    if (!helperMode) return;
+    if (!helperMode) return null;
     if (userInitiated) {
       setHelperState((prev) => ({ ...prev, status: "checking", message: null }));
     }
     const next = await checkHelperConnection({ userInitiated });
     setHelperState(next);
+    if (next.status === "connected") {
+      setShowHelperPrompt(false);
+      setPairingError(null);
+    }
+    return next;
   }, [helperMode]);
 
   useEffect(() => {
@@ -170,11 +176,20 @@ export default function HomePage() {
       const fragment = consumePairingFragment();
       if (fragment.error) {
         setPairingError(fragment.error);
+        if (helperMode) {
+          setProbeError(null);
+          setShowHelperPrompt(true);
+        }
       } else if (fragment.saved) {
         setPairingError(null);
       }
-      if (helperMode && fragment.found) {
-        void runHelperCheck(Boolean(fragment.saved));
+      if (helperMode && fragment.found && fragment.saved) {
+        void runHelperCheck(true).then((next) => {
+          if (next && next.status !== "connected") {
+            setProbeError(null);
+            setShowHelperPrompt(true);
+          }
+        });
       }
       return fragment;
     };
@@ -301,7 +316,10 @@ export default function HomePage() {
     }
   }, [helperMode]);
 
-  async function handleInspect(targetUrl: string) {
+  async function handleInspect(
+    targetUrl: string,
+    options?: { skipHelperCheck?: boolean },
+  ) {
     stopSubscription();
     abortDirectStream();
     revokeActiveBlobUrl();
@@ -309,12 +327,28 @@ export default function HomePage() {
     setDirectStream(null);
     setJobDeliveryStatus("idle");
     setJobDeliveryMessage(null);
-    setIsProbing(true);
     setProbeError(null);
+    setShowHelperPrompt(false);
     setSubmitError(null);
+    setIsProbing(true);
     startWakingTimer();
 
     try {
+      if (
+        helperMode &&
+        !options?.skipHelperCheck &&
+        helperState.status !== "connected"
+      ) {
+        const checked = await checkHelperConnection({ userInitiated: true });
+        setHelperState(checked);
+        if (checked.status !== "connected") {
+          setProbeData(null);
+          setProbeError(null);
+          setShowHelperPrompt(true);
+          return;
+        }
+      }
+
       const result = await inspectMediaUrl(
         targetUrl,
         true,
@@ -324,22 +358,23 @@ export default function HomePage() {
     } catch (err) {
       setProbeData(null);
       if (err instanceof ApiClientError) {
-        setProbeError(err.toStructured());
         if (helperMode && err.status === 401) {
+          setProbeError(null);
+          setShowHelperPrompt(true);
           void runHelperCheck(true);
+        } else {
+          setShowHelperPrompt(false);
+          setProbeError(err.toStructured());
         }
+      } else if (helperMode) {
+        setProbeError(null);
+        setShowHelperPrompt(true);
+        void runHelperCheck(true);
       } else {
-        if (helperMode) {
-          void runHelperCheck(true);
-        }
         setProbeError({
           code: "SERVICE_UNAVAILABLE",
-          title: helperMode
-            ? "Local helper did not respond"
-            : "Media service did not respond",
-          message: helperMode
-            ? "Could not reach your local helper. Check that downlodly-helper is running and paired."
-            : "Could not inspect this URL right now. Please try again shortly.",
+          title: "Media service did not respond",
+          message: "Could not inspect this URL right now. Please try again shortly.",
         });
       }
     } finally {
@@ -579,14 +614,20 @@ export default function HomePage() {
       );
     } catch (err) {
       if (err instanceof ApiClientError) {
-        setSubmitError(`${err.title}: ${err.message}`);
         if (helperMode && err.status === 401) {
+          setSubmitError(null);
+          setProbeError(null);
+          setShowHelperPrompt(true);
           void runHelperCheck(true);
+        } else {
+          setSubmitError(`${err.title}: ${err.message}`);
         }
+      } else if (helperMode) {
+        setSubmitError(null);
+        setProbeError(null);
+        setShowHelperPrompt(true);
+        void runHelperCheck(true);
       } else {
-        if (helperMode) {
-          void runHelperCheck(true);
-        }
         setSubmitError("Could not start download right now. Please try again.");
       }
     } finally {
@@ -628,21 +669,46 @@ export default function HomePage() {
     setJobDeliveryMessage(null);
     setProbeData(null);
     setProbeError(null);
+    setShowHelperPrompt(false);
+    setPairingError(null);
+    setCookiesTxt("");
     setSubmitError(null);
     setUrlInput("");
     setLocalFile(null);
   }
 
+  const handleRetryHelper = () => {
+    void runHelperCheck(true).then((next) => {
+      if (
+        next?.status === "connected" &&
+        /^https?:\/\/\S+$/i.test(urlInput.trim())
+      ) {
+        void handleInspect(urlInput.trim(), { skipHelperCheck: true });
+      }
+    });
+  };
+
   const showHelperSetup =
     helperMode &&
     intakeMode === "link" &&
-    helperState.status !== "connected" &&
-    helperState.status !== "idle";
+    showHelperPrompt &&
+    helperState.status !== "connected";
 
   const hasWorkspace =
     intakeMode === "link"
-      ? Boolean(probeData || isProbing || activeJob || directStream || showHelperSetup)
+      ? Boolean(probeData || isProbing || activeJob || directStream)
       : Boolean(localFile);
+
+  const helperMenu =
+    helperMode && helperState.status === "connected"
+      ? {
+          port: helperState.port,
+          sameOrigin: helperState.sameOrigin,
+          ytdlpVersion: helperState.info?.ytdlp_version ?? null,
+          saveDirName: helperState.info?.save_dir_name ?? null,
+          onDisconnect: handleDisconnectHelper,
+        }
+      : null;
 
   return (
     <div id="top" className="min-h-dvh flex flex-col bg-white text-[#0f172a]">
@@ -650,6 +716,7 @@ export default function HomePage() {
         historyCount={historyItems.length}
         onOpenHistory={() => setHistoryOpen(true)}
         onResetHome={handleResetHome}
+        helperMenu={helperMenu}
       />
 
       <main
@@ -666,7 +733,7 @@ export default function HomePage() {
             onInspect={handleInspect}
             isProbing={isProbing}
             isWakingEngine={isWakingEngine}
-            error={probeError}
+            error={showHelperSetup ? null : probeError}
             onClearError={() => setProbeError(null)}
             cookiesTxt={cookiesTxt}
             onChangeCookiesTxt={setCookiesTxt}
@@ -676,44 +743,20 @@ export default function HomePage() {
             <HelperSetupCard
               connection={helperState}
               pairingError={pairingError}
-              onRetry={() => void runHelperCheck(true)}
+              onRetry={handleRetryHelper}
               onPaired={() => {
                 setPairingError(null);
-                void runHelperCheck(true);
+                handleRetryHelper();
               }}
-              onSwitchToLocalFile={() => setIntakeMode("local")}
+              onDismiss={() => {
+                setShowHelperPrompt(false);
+                setPairingError(null);
+              }}
+              onSwitchToLocalFile={() => {
+                setShowHelperPrompt(false);
+                setIntakeMode("local");
+              }}
             />
-          ) : null}
-
-          {helperMode &&
-          intakeMode === "link" &&
-          helperState.status === "connected" ? (
-            <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 rounded-xl bg-[#f8fafc] border border-[#e2e8f0] text-xs text-[#475569]">
-              <div className="flex flex-wrap items-center gap-2 min-w-0">
-                <span
-                  className="w-2 h-2 rounded-full bg-[#15803d] shrink-0"
-                  aria-hidden="true"
-                />
-                <span className="font-medium text-[#0f172a]">
-                  Local helper connected
-                </span>
-                <span className="font-mono tabular-nums text-[#64748b] truncate">
-                  {helperState.sameOrigin
-                    ? "same-origin"
-                    : `127.0.0.1:${helperState.port}`}
-                  {helperState.info?.ytdlp_version
-                    ? ` · yt-dlp ${helperState.info.ytdlp_version}`
-                    : ""}
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={handleDisconnectHelper}
-                className="text-xs font-medium text-[#475569] hover:text-[#0f172a] hover:underline cursor-pointer shrink-0"
-              >
-                Disconnect
-              </button>
-            </div>
           ) : null}
 
           {intakeMode === "link" ? (
