@@ -165,10 +165,10 @@ export function StreamIntake({
       aria-labelledby="intake-heading"
       className="w-full space-y-5"
     >
-      <div className="text-center space-y-3.5">
+      <div className="text-center space-y-4">
         <h1
           id="intake-heading"
-          className="text-2xl sm:text-3xl font-semibold tracking-tight text-[#0f172a]"
+          className="text-[28px] sm:text-[34px] leading-tight font-semibold tracking-tight text-[#0f172a]"
         >
           Fast media downloader
         </h1>
@@ -186,13 +186,13 @@ export function StreamIntake({
               aria-selected={mode === "link"}
               onClick={() => onChangeMode("link")}
               onKeyDown={handleModeKeyDown}
-              className={`inline-flex items-center justify-center gap-1.5 min-h-[36px] px-4 rounded-lg text-sm font-medium transition-[background-color,color,box-shadow] duration-150 cursor-pointer ${
+              className={`inline-flex items-center justify-center gap-1.5 min-h-[38px] px-4 rounded-lg text-[15px] font-medium transition-[background-color,color,box-shadow] duration-150 cursor-pointer ${
                 mode === "link"
                   ? "bg-white text-[#0f172a] shadow-xs"
                   : "text-[#475569] hover:text-[#0f172a]"
               }`}
             >
-              <Link2 size={15} aria-hidden="true" />
+              <Link2 size={16} aria-hidden="true" />
               <span>From Link</span>
             </button>
 
@@ -203,13 +203,13 @@ export function StreamIntake({
               aria-selected={mode === "local"}
               onClick={() => onChangeMode("local")}
               onKeyDown={handleModeKeyDown}
-              className={`inline-flex items-center justify-center gap-1.5 min-h-[36px] px-4 rounded-lg text-sm font-medium transition-[background-color,color,box-shadow] duration-150 cursor-pointer ${
+              className={`inline-flex items-center justify-center gap-1.5 min-h-[38px] px-4 rounded-lg text-[15px] font-medium transition-[background-color,color,box-shadow] duration-150 cursor-pointer ${
                 mode === "local"
                   ? "bg-white text-[#0f172a] shadow-xs"
                   : "text-[#475569] hover:text-[#0f172a]"
               }`}
             >
-              <Upload size={15} aria-hidden="true" />
+              <Upload size={16} aria-hidden="true" />
               <span>Local File</span>
             </button>
           </div>
@@ -238,7 +238,7 @@ export function StreamIntake({
                   required
                   aria-required="true"
                   aria-invalid={Boolean(activeError)}
-                  className="w-full min-w-0 min-h-[40px] bg-transparent border-0 text-sm text-[#0f172a] placeholder:text-[#94a3b8] outline-none focus:outline-none focus-visible:outline-none focus:ring-0 focus-visible:ring-0"
+                  className="w-full min-w-0 min-h-[42px] bg-transparent border-0 text-[15px] text-[#0f172a] placeholder:text-[#64748b] outline-none focus:outline-none focus-visible:outline-none focus:ring-0 focus-visible:ring-0"
                   placeholder="Paste a public video, audio, image, or .m3u8 URL..."
                   value={url}
                   onChange={(e) => {
@@ -276,11 +276,11 @@ export function StreamIntake({
               <button
                 type="submit"
                 disabled={isProbing}
-                className="inline-flex items-center justify-center gap-2 min-h-[42px] px-5 rounded-lg bg-[#2563eb] hover:bg-[#1d4ed8] disabled:opacity-60 text-white text-sm font-semibold transition-colors duration-150 shrink-0 cursor-pointer disabled:cursor-not-allowed active:translate-y-px"
+                className="inline-flex items-center justify-center gap-2 min-h-[44px] px-6 rounded-lg bg-[#2563eb] hover:bg-[#1d4ed8] disabled:opacity-60 text-white text-[15px] font-semibold transition-colors duration-150 shrink-0 cursor-pointer disabled:cursor-not-allowed active:translate-y-px"
               >
                 {isProbing ? (
                   <>
-                    <Loader2 size={15} aria-hidden="true" className="animate-spin" />
+                    <Loader2 size={16} aria-hidden="true" className="animate-spin" />
                     <span>{isWakingEngine ? "Waking media engine..." : "Fetching..."}</span>
                   </>
                 ) : (
@@ -312,30 +312,30 @@ export function StreamIntake({
                   type="button"
                   aria-expanded={cookiesOpen}
                   onClick={() => setCookiesOpen((prev) => !prev)}
-                  className="inline-flex items-center gap-1.5 text-xs font-medium text-[#475569] hover:text-[#0f172a] transition-colors duration-150 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 text-[13px] font-medium text-[#334155] hover:text-[#0f172a] transition-colors duration-150 cursor-pointer"
                 >
-                  <Cookie size={13} aria-hidden="true" className="text-[#64748b]" />
+                  <Cookie size={14} aria-hidden="true" className="text-[#475569]" />
                   <span>
                     {hasCookies ? "Sign-in cookies loaded" : "Try with cookies.txt"}
                   </span>
                   <ChevronDown
-                    size={13}
+                    size={14}
                     aria-hidden="true"
-                    className={`text-[#64748b] transition-transform duration-150 ${
+                    className={`text-[#475569] transition-transform duration-150 ${
                       cookiesOpen ? "rotate-180" : ""
                     }`}
                   />
                 </button>
 
                 {hasCookies ? (
-                  <div className="inline-flex items-center gap-2 text-xs">
-                    <span className="text-[11px] text-[#15803d] font-medium tabular-nums">
+                  <div className="inline-flex items-center gap-2 text-[13px]">
+                    <span className="text-[#15803d] font-medium tabular-nums">
                       {Math.max(1, Math.round(cookiesByteCount / 1024))} KB · memory only
                     </span>
                     <button
                       type="button"
                       onClick={handleClearCookies}
-                      className="text-xs font-medium text-[#b91c1c] hover:underline cursor-pointer"
+                      className="text-[13px] font-medium text-[#b91c1c] hover:underline cursor-pointer"
                     >
                       Clear
                     </button>
@@ -348,7 +348,7 @@ export function StreamIntake({
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <label
                       htmlFor="cookies-txt-input"
-                      className="text-xs font-medium text-[#334155]"
+                      className="text-[13px] font-medium text-[#334155]"
                     >
                       Netscape cookies.txt (memory only, never stored)
                     </label>
@@ -363,18 +363,18 @@ export function StreamIntake({
                       />
                       <label
                         htmlFor="cookies-file-input"
-                        className="inline-flex items-center gap-1.5 min-h-[30px] px-2.5 rounded-lg border border-[#e2e8f0] bg-white hover:bg-[#f1f5f9] text-xs font-medium text-[#334155] transition-colors duration-150 cursor-pointer"
+                        className="inline-flex items-center gap-1.5 min-h-[34px] px-3 rounded-lg border border-[#e2e8f0] bg-white hover:bg-[#f1f5f9] text-[13px] font-medium text-[#334155] transition-colors duration-150 cursor-pointer"
                       >
-                        <FileUp size={13} aria-hidden="true" />
+                        <FileUp size={14} aria-hidden="true" />
                         <span>Load file</span>
                       </label>
                       {hasCookies ? (
                         <button
                           type="button"
                           onClick={handleClearCookies}
-                          className="inline-flex items-center gap-1 min-h-[30px] px-2.5 rounded-lg border border-[#fecaca] bg-white hover:bg-[#fef2f2] text-xs font-medium text-[#b91c1c] transition-colors duration-150 cursor-pointer"
+                          className="inline-flex items-center gap-1 min-h-[34px] px-3 rounded-lg border border-[#fecaca] bg-white hover:bg-[#fef2f2] text-[13px] font-medium text-[#b91c1c] transition-colors duration-150 cursor-pointer"
                         >
-                          <X size={13} aria-hidden="true" />
+                          <X size={14} aria-hidden="true" />
                           <span>Reset</span>
                         </button>
                       ) : null}
@@ -389,20 +389,20 @@ export function StreamIntake({
                     placeholder={"# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t..."}
                     value={cookiesTxt}
                     onChange={(e) => handleCookiesTextChange(e.target.value)}
-                    className="w-full rounded-lg border border-[#e2e8f0] bg-white px-3 py-2 text-xs font-mono text-[#0f172a] placeholder:text-[#94a3b8] focus:outline-none focus:border-[#2563eb] resize-y"
+                    className="w-full rounded-lg border border-[#e2e8f0] bg-white px-3 py-2 text-[13px] font-mono text-[#0f172a] placeholder:text-[#64748b] focus:outline-none focus:border-[#2563eb] resize-y"
                   />
 
                   {cookiesError ? (
-                    <p role="alert" className="text-xs text-[#b91c1c]">
+                    <p role="alert" className="text-[13px] text-[#b91c1c]">
                       {cookiesError}
                     </p>
                   ) : null}
 
-                  <p className="text-[11px] text-[#475569] leading-relaxed">
+                  <p className="text-[13px] text-[#475569] leading-relaxed">
                     Kept in memory only and sent directly to your local helper on 127.0.0.1.{" "}
-                    <span className="font-medium text-[#334155]">Windows note:</span>{" "}
+                    <span className="font-medium text-[#0f172a]">Windows note:</span>{" "}
                     Chrome, Edge, and Brave use App-Bound Encryption on Windows, so automatic browser cookie extraction cannot decrypt them. Use Firefox or export cookies with the{" "}
-                    <span className="font-medium text-[#334155]">Get cookies.txt LOCALLY</span>{" "}
+                    <span className="font-medium text-[#0f172a]">Get cookies.txt LOCALLY</span>{" "}
                     extension.
                   </p>
                 </div>

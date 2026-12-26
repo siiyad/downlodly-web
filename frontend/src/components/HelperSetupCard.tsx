@@ -62,7 +62,7 @@ function CommandSnippet({
     <div className="flex items-center justify-between gap-2 rounded-lg border border-[#e2e8f0] bg-white px-3 py-1.5">
       <code
         aria-label={label}
-        className="text-xs font-mono text-[#0f172a] overflow-x-auto whitespace-nowrap"
+        className="text-[13px] font-mono text-[#0f172a] overflow-x-auto whitespace-nowrap"
       >
         {command}
       </code>
@@ -186,11 +186,11 @@ export function HelperSetupCard({
           <div className="space-y-1 min-w-0">
             <h2
               id="helper-prompt-title"
-              className="text-sm font-semibold text-[#0f172a]"
+              className="text-[15px] font-semibold text-[#0f172a]"
             >
               {isChecking ? "Checking connection..." : copy.title}
             </h2>
-            <p className="text-xs sm:text-sm text-[#475569] leading-relaxed">
+            <p className="text-sm text-[#475569] leading-relaxed">
               {pairingError || copy.description}
             </p>
           </div>
@@ -212,9 +212,9 @@ export function HelperSetupCard({
             href={primaryOption.url}
             download={primaryOption.filename}
             onClick={() => handleDownloadClick(primaryOption)}
-            className="inline-flex items-center justify-center gap-1.5 min-h-[36px] px-4 rounded-lg bg-[#2563eb] hover:bg-[#1d4ed8] text-white text-xs font-semibold transition-colors duration-150 no-underline"
+            className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-4 rounded-lg bg-[#2563eb] hover:bg-[#1d4ed8] text-white text-sm font-semibold transition-colors duration-150 no-underline"
           >
-            <Download size={14} aria-hidden="true" />
+            <Download size={15} aria-hidden="true" />
             <span>{primaryOption.label}</span>
           </a>
         ) : (
@@ -223,29 +223,29 @@ export function HelperSetupCard({
             aria-expanded={otherOpen}
             aria-controls={versionsId}
             onClick={() => setOtherOpen((prev) => !prev)}
-            className="inline-flex items-center justify-center gap-1.5 min-h-[36px] px-4 rounded-lg bg-[#2563eb] hover:bg-[#1d4ed8] text-white text-xs font-semibold transition-colors duration-150 cursor-pointer"
+            className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-4 rounded-lg bg-[#2563eb] hover:bg-[#1d4ed8] text-white text-sm font-semibold transition-colors duration-150 cursor-pointer"
           >
-            <Download size={14} aria-hidden="true" />
+            <Download size={15} aria-hidden="true" />
             <span>Download Desktop App</span>
           </button>
         )}
 
         <a
           href={DESKTOP_DEEP_LINK_URL}
-          className="inline-flex items-center gap-1 min-h-[36px] px-2.5 rounded-lg text-xs font-medium text-[#2563eb] hover:text-[#1d4ed8] hover:bg-[#eff6ff] transition-colors duration-150 no-underline"
+          className="inline-flex items-center gap-1 min-h-[40px] px-2.5 rounded-lg text-[13px] font-medium text-[#2563eb] hover:text-[#1d4ed8] hover:bg-[#eff6ff] transition-colors duration-150 no-underline"
         >
           <span>Open installed app</span>
-          <ArrowUpRight size={13} aria-hidden="true" />
+          <ArrowUpRight size={14} aria-hidden="true" />
         </a>
 
         <button
           type="button"
           disabled={isChecking}
           onClick={onRetry}
-          className="ml-auto inline-flex items-center justify-center gap-1.5 min-h-[34px] px-3 rounded-lg border border-[#e2e8f0] bg-white hover:bg-[#f8fafc] disabled:opacity-60 text-xs font-medium text-[#0f172a] transition-colors duration-150 cursor-pointer disabled:cursor-not-allowed"
+          className="ml-auto inline-flex items-center justify-center gap-1.5 min-h-[38px] px-3.5 rounded-lg border border-[#e2e8f0] bg-white hover:bg-[#f8fafc] disabled:opacity-60 text-[13px] font-medium text-[#0f172a] transition-colors duration-150 cursor-pointer disabled:cursor-not-allowed"
         >
           <RefreshCw
-            size={12}
+            size={13}
             aria-hidden="true"
             className={isChecking ? "animate-spin" : ""}
           />
@@ -266,11 +266,11 @@ export function HelperSetupCard({
           type="button"
           aria-expanded={setupOpen}
           onClick={() => setSetupOpen((prev) => !prev)}
-          className="inline-flex items-center gap-1 text-xs font-medium text-[#475569] hover:text-[#0f172a] transition-colors duration-150 cursor-pointer"
+          className="inline-flex items-center gap-1 text-[13px] font-medium text-[#334155] hover:text-[#0f172a] transition-colors duration-150 cursor-pointer"
         >
           <span>Setup instructions</span>
           <ChevronDown
-            size={13}
+            size={14}
             aria-hidden="true"
             className={`transition-transform duration-150 ${
               setupOpen ? "rotate-180" : ""
@@ -281,9 +281,9 @@ export function HelperSetupCard({
         <button
           type="button"
           onClick={onSwitchToLocalFile}
-          className="inline-flex items-center gap-1.5 text-xs font-medium text-[#475569] hover:text-[#0f172a] transition-colors duration-150 cursor-pointer"
+          className="inline-flex items-center gap-1.5 text-[13px] font-medium text-[#334155] hover:text-[#0f172a] transition-colors duration-150 cursor-pointer"
         >
-          <Upload size={13} aria-hidden="true" />
+          <Upload size={14} aria-hidden="true" />
           <span>Use Local File</span>
         </button>
       </div>
@@ -300,22 +300,22 @@ export function HelperSetupCard({
         <div className="dl-reveal rounded-xl border border-[#e2e8f0] bg-[#f8fafc] p-3.5 space-y-3">
           {reason === "not_running" ? (
             <div className="space-y-2">
-              <p className="text-xs font-medium text-[#334155]">
-                Start the helper on port <span className="font-mono">{port}</span>:
+              <p className="text-[13px] font-medium text-[#334155]">
+                Start the helper on port <span className="tabular-nums font-semibold">{port}</span>:
               </p>
               <CommandSnippet command={startCmd} label="start helper command" />
-              <p className="text-[11px] text-[#64748b] leading-relaxed">
+              <p className="text-[13px] text-[#475569] leading-relaxed">
                 Missing dependencies? Run{" "}
-                <code className="font-mono text-[#334155]">downlodly-helper doctor</code>{" "}
-                to check <code className="font-mono text-[#334155]">ffmpeg</code>,{" "}
-                <code className="font-mono text-[#334155]">yt-dlp</code>, and your save folder.
+                <code className="font-mono text-[#0f172a]">downlodly-helper doctor</code>{" "}
+                to check <code className="font-mono text-[#0f172a]">ffmpeg</code>,{" "}
+                <code className="font-mono text-[#0f172a]">yt-dlp</code>, and your save folder.
               </p>
             </div>
           ) : null}
 
           {reason === "pairing_needed" ? (
             <div className="space-y-2">
-              <p className="text-xs font-medium text-[#334155]">
+              <p className="text-[13px] font-medium text-[#334155]">
                 Start the helper and open the one-click pairing link:
               </p>
               <CommandSnippet command={startCmd} label="start helper command" />
@@ -325,7 +325,7 @@ export function HelperSetupCard({
 
           {reason === "permission_blocked" ? (
             <div className="space-y-2">
-              <ol className="list-decimal list-inside space-y-1 text-xs text-[#334155] leading-relaxed">
+              <ol className="list-decimal list-inside space-y-1 text-[13px] text-[#334155] leading-relaxed">
                 <li>Click the site settings icon in your browser address bar.</li>
                 <li>
                   Set <span className="font-semibold">Local network</span> /{" "}
@@ -334,7 +334,7 @@ export function HelperSetupCard({
                 </li>
                 <li>Click Try again above (or reload this page).</li>
               </ol>
-              <p className="text-[11px] text-[#64748b]">
+              <p className="text-[13px] text-[#475569]">
                 Or serve the UI directly from the helper to avoid cross-origin prompts:
               </p>
               <CommandSnippet command={serveUiCmd} label="serve UI command" />
@@ -343,23 +343,23 @@ export function HelperSetupCard({
 
           {reason === "safari_unsupported" ? (
             <div className="space-y-2">
-              <p className="text-xs font-medium text-[#334155]">
+              <p className="text-[13px] font-medium text-[#334155]">
                 Run the helper with same-origin UI mode:
               </p>
               <CommandSnippet command={serveUiCmd} label="Safari serve UI command" />
               <a
                 href={localUiUrl}
-                className="inline-flex items-center gap-1 text-xs font-medium text-[#2563eb] hover:underline"
+                className="inline-flex items-center gap-1 text-[13px] font-medium text-[#2563eb] hover:underline"
               >
                 <span>Open {localUiUrl}</span>
-                <ArrowUpRight size={13} aria-hidden="true" />
+                <ArrowUpRight size={14} aria-hidden="true" />
               </a>
             </div>
           ) : null}
 
           {reason === "outdated_protocol" ? (
             <div className="space-y-2">
-              <p className="text-xs font-medium text-[#334155]">
+              <p className="text-[13px] font-medium text-[#334155]">
                 Update the helper, then restart it:
               </p>
               <CommandSnippet
@@ -378,7 +378,7 @@ export function HelperSetupCard({
                 setManualOpen((prev) => !prev);
                 setManualError(null);
               }}
-              className="text-xs font-medium text-[#475569] hover:text-[#0f172a] hover:underline cursor-pointer"
+              className="text-[13px] font-medium text-[#334155] hover:text-[#0f172a] hover:underline cursor-pointer"
             >
               {manualOpen
                 ? "Hide manual pairing"
@@ -402,17 +402,17 @@ export function HelperSetupCard({
                       setManualInput(e.target.value);
                       if (manualError) setManualError(null);
                     }}
-                    className="flex-1 min-w-0 min-h-[36px] px-3 rounded-lg border border-[#e2e8f0] bg-white text-xs font-mono text-[#0f172a] placeholder:text-[#94a3b8] focus:outline-none focus:border-[#2563eb]"
+                    className="flex-1 min-w-0 min-h-[40px] px-3 rounded-lg border border-[#e2e8f0] bg-white text-[13px] font-mono text-[#0f172a] placeholder:text-[#64748b] focus:outline-none focus:border-[#2563eb]"
                   />
                   <button
                     type="submit"
-                    className="inline-flex items-center justify-center min-h-[36px] px-4 rounded-lg bg-[#2563eb] hover:bg-[#1d4ed8] text-white text-xs font-semibold transition-colors duration-150 shrink-0 cursor-pointer"
+                    className="inline-flex items-center justify-center min-h-[40px] px-4 rounded-lg bg-[#2563eb] hover:bg-[#1d4ed8] text-white text-sm font-semibold transition-colors duration-150 shrink-0 cursor-pointer"
                   >
                     Pair
                   </button>
                 </div>
                 {manualError ? (
-                  <p role="alert" className="text-xs text-[#b91c1c]">
+                  <p role="alert" className="text-[13px] text-[#b91c1c]">
                     {manualError}
                   </p>
                 ) : null}

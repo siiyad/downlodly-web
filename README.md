@@ -140,5 +140,13 @@ docker compose up --build
 ## Known Follow-Ups
 - **Subtitle embedding gap (pre-existing):** `backend/app/job_manager.py` currently sets `writesubtitles` / `writeautomaticsub` when `embed_subtitles` is enabled, but does not yet configure `FFmpegEmbedSubtitle` / mux downloaded subtitle tracks into the final video container. Tracked as a future follow-up outside the local-helper migration.
 
+## Code Signing (Windows Releases)
+
+Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+
+## Privacy
+
+Downlodly runs locally on your own device with zero telemetry, zero analytics, and zero server-side tracking. Media URLs, downloaded files, optional in-memory cookies, and local history never leave your machine to any Downlodly server.
+
 ## Legal Scope
 Downlodly is designed exclusively for **open, non-DRM media streams**. DRM-protected streams and private/internal network URLs are rejected at validation and inspection stages.

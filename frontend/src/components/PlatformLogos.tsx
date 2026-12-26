@@ -2,36 +2,58 @@
 
 function YouTubeIcon() {
   return (
-    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <rect x="2" y="5" width="20" height="14" rx="4" fill="#FF0000" />
-      <path d="M10 9.2L15.5 12L10 14.8V9.2Z" fill="#FFFFFF" />
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <path
+        d="M21.8 8.001C21.565 7.115 20.871 6.418 19.99 6.182C18.393 5.75 12 5.75 12 5.75C12 5.75 5.607 5.75 4.01 6.182C3.129 6.418 2.435 7.115 2.2 8.001C1.77 9.607 1.77 12.957 1.77 12.957C1.77 12.957 1.77 16.307 2.2 17.913C2.435 18.799 3.129 19.496 4.01 19.732C5.607 20.164 12 20.164 12 20.164C12 20.164 18.393 20.164 19.99 19.732C20.871 19.496 21.565 18.799 21.8 17.913C22.23 16.307 22.23 12.957 22.23 12.957C22.23 12.957 22.23 9.607 21.8 8.001Z"
+        transform="translate(0 -0.96)"
+        fill="#FF0000"
+      />
+      <path d="M9.9 15.15L15.45 12L9.9 8.85V15.15Z" fill="#FFFFFF" />
     </svg>
   );
 }
 
 function InstagramIcon() {
   return (
-    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
       <defs>
-        <linearGradient id="dl-ig-grad" x1="3" y1="21" x2="21" y2="3" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#F58529" />
-          <stop offset="50%" stopColor="#DD2A7B" />
-          <stop offset="100%" stopColor="#8134AF" />
+        <linearGradient
+          id="dl-ig-grad"
+          x1="2"
+          y1="22"
+          x2="22"
+          y2="2"
+          gradientUnits="userSpaceOnUse"
+        >
+          <stop offset="0%" stopColor="#FEDA75" />
+          <stop offset="28%" stopColor="#FA7E1E" />
+          <stop offset="56%" stopColor="#D62976" />
+          <stop offset="82%" stopColor="#962FBF" />
+          <stop offset="100%" stopColor="#4F5BD5" />
         </linearGradient>
       </defs>
-      <rect x="2.5" y="2.5" width="19" height="19" rx="5.5" fill="url(#dl-ig-grad)" />
-      <circle cx="12" cy="12" r="4.2" stroke="#FFFFFF" strokeWidth="1.9" />
-      <circle cx="17.2" cy="6.8" r="1.2" fill="#FFFFFF" />
+      <rect x="1.5" y="1.5" width="21" height="21" rx="6" fill="url(#dl-ig-grad)" />
+      <rect
+        x="5.6"
+        y="5.6"
+        width="12.8"
+        height="12.8"
+        rx="3.8"
+        stroke="#FFFFFF"
+        strokeWidth="1.8"
+      />
+      <circle cx="12" cy="12" r="3.1" stroke="#FFFFFF" strokeWidth="1.8" />
+      <circle cx="15.7" cy="8.3" r="1" fill="#FFFFFF" />
     </svg>
   );
 }
 
 function PinterestIcon() {
   return (
-    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <circle cx="12" cy="12" r="10" fill="#E60023" />
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <circle cx="12" cy="12" r="10.5" fill="#E60023" />
       <path
-        d="M12.2 6.8C9.2 6.8 7.5 8.8 7.5 11.1C7.5 12.2 8.1 13.5 9.1 13.9C9.3 14 9.4 13.9 9.5 13.7L9.7 12.9C9.8 12.7 9.7 12.6 9.6 12.4C9.2 11.9 9.1 11.3 9.1 10.6C9.1 9.1 10.3 8 12.1 8C13.7 8 14.7 9 14.7 10.5C14.7 12.3 13.8 13.8 12.6 13.8C11.9 13.8 11.4 13.3 11.6 12.6C11.8 11.8 12.2 10.9 12.2 10.3C12.2 9.7 11.9 9.3 11.3 9.3C10.6 9.3 10.1 10 10.1 10.9C10.1 11.5 10.3 11.9 10.3 11.9L9.4 15.8C9.2 16.6 9.3 17.7 9.4 17.9C9.4 18 9.6 18 9.7 17.9C9.8 17.7 10.5 16.8 10.8 15.9L11.2 14.2C11.5 14.7 12.2 15.1 12.9 15.1C15.1 15.1 16.6 13.1 16.6 10.5C16.6 8.3 14.8 6.8 12.2 6.8Z"
+        d="M12.25 6.35C9.02 6.35 7.2 8.5 7.2 10.95C7.2 12.14 7.82 13.48 8.88 13.9C9.06 13.97 9.18 13.92 9.25 13.68L9.52 12.68C9.56 12.5 9.53 12.4 9.38 12.22C9.02 11.78 8.81 11.1 8.81 10.35C8.81 8.68 10.08 7.5 12.06 7.5C13.78 7.5 14.9 8.58 14.9 10.22C14.9 12.2 13.9 13.78 12.56 13.78C11.82 13.78 11.27 13.18 11.45 12.44C11.66 11.58 12.06 10.64 12.06 10.02C12.06 9.46 11.75 9 11.12 9C10.37 9 9.77 9.78 9.77 10.82C9.77 11.48 9.99 11.92 9.99 11.92L9.02 16.05C8.8 16.95 8.86 18.18 8.95 18.42C8.97 18.5 9.07 18.52 9.14 18.44C9.26 18.28 10.08 17.24 10.38 16.18L10.82 14.48C11.16 15.02 11.92 15.44 12.74 15.44C15.16 15.44 16.9 13.24 16.9 10.36C16.9 8 14.98 6.35 12.25 6.35Z"
         fill="#FFFFFF"
       />
     </svg>
@@ -40,22 +62,21 @@ function PinterestIcon() {
 
 function TikTokIcon() {
   return (
-    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <rect x="1.5" y="1.5" width="21" height="21" rx="6" fill="#0F172A" />
       <path
-        d="M15.4 3.5C15.7 5.6 17.1 7.2 19.2 7.5V10.4C17.7 10.4 16.4 9.9 15.4 9.1V14.8C15.4 18 12.8 20.5 9.6 20.5C6.4 20.5 3.9 18 3.9 14.8C3.9 11.7 6.4 9.1 9.6 9.1C10 9.1 10.3 9.2 10.7 9.3V12.3C10.4 12.2 10 12.1 9.6 12.1C8.1 12.1 6.9 13.3 6.9 14.8C6.9 16.3 8.1 17.5 9.6 17.5C11.2 17.5 12.4 16.3 12.4 14.6V3.5H15.4Z"
-        fill="#0F172A"
+        d="M14.55 6.2C15.12 7.5 16.22 8.42 17.6 8.66V10.72C16.45 10.62 15.4 10.22 14.55 9.56V14.22C14.55 16.65 12.62 18.58 10.18 18.58C7.75 18.58 5.82 16.65 5.82 14.22C5.82 11.82 7.72 9.9 10.1 9.86V12.02C8.92 12.08 8 13.02 8 14.22C8 15.42 8.98 16.4 10.18 16.4C11.42 16.4 12.4 15.42 12.4 14.12V6.2H14.55Z"
+        transform="translate(-0.7 -0.4)"
+        fill="#25F4EE"
       />
       <path
-        d="M19.2 7.5C17.4 7.2 16 5.9 15.5 4.2"
-        stroke="#FE2C55"
-        strokeWidth="1.3"
-        strokeLinecap="round"
+        d="M14.55 6.2C15.12 7.5 16.22 8.42 17.6 8.66V10.72C16.45 10.62 15.4 10.22 14.55 9.56V14.22C14.55 16.65 12.62 18.58 10.18 18.58C7.75 18.58 5.82 16.65 5.82 14.22C5.82 11.82 7.72 9.9 10.1 9.86V12.02C8.92 12.08 8 13.02 8 14.22C8 15.42 8.98 16.4 10.18 16.4C11.42 16.4 12.4 15.42 12.4 14.12V6.2H14.55Z"
+        transform="translate(0.75 0.45)"
+        fill="#FE2C55"
       />
       <path
-        d="M6.9 14.8C6.9 13.3 8.1 12.1 9.6 12.1"
-        stroke="#25F4EE"
-        strokeWidth="1.3"
-        strokeLinecap="round"
+        d="M14.55 6.2C15.12 7.5 16.22 8.42 17.6 8.66V10.72C16.45 10.62 15.4 10.22 14.55 9.56V14.22C14.55 16.65 12.62 18.58 10.18 18.58C7.75 18.58 5.82 16.65 5.82 14.22C5.82 11.82 7.72 9.9 10.1 9.86V12.02C8.92 12.08 8 13.02 8 14.22C8 15.42 8.98 16.4 10.18 16.4C11.42 16.4 12.4 15.42 12.4 14.12V6.2H14.55Z"
+        fill="#FFFFFF"
       />
     </svg>
   );
@@ -63,10 +84,11 @@ function TikTokIcon() {
 
 function XIcon() {
   return (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <rect x="1.5" y="1.5" width="21" height="21" rx="6" fill="#0F172A" />
       <path
-        d="M18.2 3.5H21.1L14.8 10.7L22.2 20.5H16.4L11.8 14.6L6.6 20.5H3.7L10.4 12.8L3.3 3.5H9.3L13.4 8.9L18.2 3.5ZM17.2 18.8H18.8L8.4 5.1H6.7L17.2 18.8Z"
-        fill="#0F172A"
+        d="M15.86 6.25H17.95L13.38 11.47L18.75 18.55H14.55L11.26 14.25L7.5 18.55H5.4L10.29 12.96L5.14 6.25H9.44L12.42 10.18L15.86 6.25ZM15.13 17.3H16.29L8.81 7.43H7.57L15.13 17.3Z"
+        fill="#FFFFFF"
       />
     </svg>
   );
@@ -74,10 +96,10 @@ function XIcon() {
 
 function VimeoIcon() {
   return (
-    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <rect x="2" y="2" width="20" height="20" rx="5" fill="#1AB7EA" />
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <rect x="1.5" y="1.5" width="21" height="21" rx="6" fill="#1AB7EA" />
       <path
-        d="M17.5 8.5C17.4 10.8 15.8 13.9 13.5 16.1C12.3 17.3 11.2 17.9 10.4 17.9C9.6 17.9 9 17.1 8.5 15.5L7.5 11.9C7.1 10.5 6.7 9.8 6.2 9.8C6.1 9.8 5.6 10.1 4.9 10.6L4.2 9.6C5 8.9 5.8 8.2 6.5 7.5C7.6 6.6 8.4 6.1 8.9 6.1C9.9 6 10.5 6.7 10.8 8.1C11.1 9.6 11.3 10.6 11.4 11C11.7 12.5 12.1 13.2 12.5 13.2C12.8 13.2 13.3 12.7 14 11.7C14.7 10.7 15 10 15.1 9.5C15.2 8.7 14.9 8.3 14.1 8.3C13.7 8.3 13.4 8.4 13 8.5C13.7 6.3 15 5.2 17 5.3C18.4 5.3 19 6.4 17.5 8.5Z"
+        d="M17.85 8.78C17.78 10.98 16.22 14 13.86 16.12C12.66 17.24 11.55 17.82 10.7 17.82C9.88 17.82 9.2 17.08 8.72 15.48L7.76 11.96C7.4 10.56 6.96 9.88 6.46 9.88C6.34 9.88 5.9 10.16 5.2 10.64L4.46 9.7C5.24 9.02 6 8.34 6.72 7.68C7.74 6.8 8.52 6.32 9.02 6.28C10.1 6.18 10.76 6.9 11.04 8.28C11.34 9.76 11.54 10.7 11.66 11.12C11.98 12.56 12.34 13.28 12.76 13.28C13.08 13.28 13.56 12.78 14.22 11.8C14.88 10.8 15.22 10.04 15.28 9.52C15.38 8.76 15.04 8.38 14.28 8.38C13.92 8.38 13.56 8.46 13.18 8.62C13.88 6.36 15.2 5.28 17.16 5.34C18.62 5.38 19.3 6.32 17.85 8.78Z"
         fill="#FFFFFF"
       />
     </svg>
@@ -86,10 +108,10 @@ function VimeoIcon() {
 
 function FacebookIcon() {
   return (
-    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <circle cx="12" cy="12" r="10" fill="#1877F2" />
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <circle cx="12" cy="12" r="10.5" fill="#1877F2" />
       <path
-        d="M15.1 12.8L15.5 10.2H13V8.5C13 7.8 13.3 7.1 14.5 7.1H15.6V4.9C15.6 4.9 14.6 4.7 13.6 4.7C11.5 4.7 10.2 6 10.2 8.2V10.2H7.9V12.8H10.2V19.1H13V12.8H15.1Z"
+        d="M15.45 12.9L15.9 10.02H13.12V8.15C13.12 7.36 13.51 6.6 14.75 6.6H16.02V4.15C16.02 4.15 14.88 3.95 13.78 3.95C11.5 3.95 10.02 5.34 10.02 7.84V10.02H7.48V12.9H10.02V20.08C10.53 20.16 11.05 20.2 11.57 20.2C12.09 20.2 12.61 20.16 13.12 20.08V12.9H15.45Z"
         fill="#FFFFFF"
       />
     </svg>
@@ -98,52 +120,48 @@ function FacebookIcon() {
 
 function AudioIcon() {
   return (
-    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <circle cx="12" cy="12" r="10" fill="#EFF6FF" stroke="#BFDBFE" strokeWidth="1.5" />
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <rect x="1.5" y="1.5" width="21" height="21" rx="6" fill="#2563EB" />
       <path
-        d="M9.5 15.5V8.7L16 7.5V14.3"
-        stroke="#2563EB"
-        strokeWidth="1.8"
+        d="M9.6 15.6V8.5L16.4 7.2V14.3"
+        stroke="#FFFFFF"
+        strokeWidth="1.9"
         strokeLinecap="round"
         strokeLinejoin="round"
       />
-      <circle cx="8" cy="15.7" r="1.6" fill="#2563EB" />
-      <circle cx="14.5" cy="14.5" r="1.6" fill="#2563EB" />
+      <circle cx="7.9" cy="15.8" r="1.9" fill="#FFFFFF" />
+      <circle cx="14.7" cy="14.5" r="1.9" fill="#FFFFFF" />
     </svg>
   );
 }
 
 const PLATFORMS = [
-  { id: "youtube", label: "YouTube", icon: <YouTubeIcon />, iconOnly: false },
-  { id: "instagram", label: "Instagram", icon: <InstagramIcon />, iconOnly: false },
-  { id: "pinterest", label: "Pinterest", icon: <PinterestIcon />, iconOnly: false },
-  { id: "tiktok", label: "TikTok", icon: <TikTokIcon />, iconOnly: false },
-  { id: "x", label: "X (Twitter)", icon: <XIcon />, iconOnly: true },
-  { id: "vimeo", label: "Vimeo", icon: <VimeoIcon />, iconOnly: false },
-  { id: "facebook", label: "Facebook", icon: <FacebookIcon />, iconOnly: false },
-  { id: "audio", label: "MP3 / Audio", icon: <AudioIcon />, iconOnly: false },
+  { id: "youtube", label: "YouTube", icon: <YouTubeIcon /> },
+  { id: "instagram", label: "Instagram", icon: <InstagramIcon /> },
+  { id: "pinterest", label: "Pinterest", icon: <PinterestIcon /> },
+  { id: "tiktok", label: "TikTok", icon: <TikTokIcon /> },
+  { id: "x", label: "X", icon: <XIcon /> },
+  { id: "vimeo", label: "Vimeo", icon: <VimeoIcon /> },
+  { id: "facebook", label: "Facebook", icon: <FacebookIcon /> },
+  { id: "audio", label: "MP3 / Audio", icon: <AudioIcon /> },
 ] as const;
 
 export function PlatformLogoStrip() {
   return (
     <ul
       aria-label="Supported platforms"
-      className="flex flex-wrap items-center justify-center gap-1.5 pt-0.5 list-none m-0 p-0"
+      className="flex flex-wrap items-center justify-center gap-2 max-w-[500px] mx-auto pt-1.5 list-none m-0 p-0"
     >
       {PLATFORMS.map((platform) => (
         <li
           key={platform.id}
-          title={platform.iconOnly ? platform.label : undefined}
-          className={`inline-flex shrink-0 items-center justify-center h-[28px] rounded-full bg-white border border-slate-200/80 text-[11px] leading-none font-medium text-[#334155] whitespace-nowrap select-none hover:-translate-y-0.5 hover:border-slate-300 hover:bg-slate-50/80 motion-reduce:hover:translate-y-0 transition-[transform,border-color,background-color] duration-150 ${
-            platform.iconOnly ? "w-[28px] p-0" : "gap-1 px-2"
-          }`}
+          title={platform.id === "x" ? "X (Twitter)" : platform.label}
+          className="inline-flex shrink-0 items-center justify-center gap-2 h-9 px-3 rounded-full bg-white border border-[#e2e8f0] shadow-[0_1px_2px_rgba(15,23,42,0.03)] text-[13px] leading-none font-medium text-[#1e293b] whitespace-nowrap select-none hover:-translate-y-0.5 hover:border-[#cbd5e1] hover:bg-[#f8fafc] motion-reduce:hover:translate-y-0 transition-[transform,border-color,background-color] duration-150"
         >
-          <span className="shrink-0 flex items-center justify-center">
+          <span className="w-[18px] h-[18px] shrink-0 flex items-center justify-center">
             {platform.icon}
           </span>
-          <span className={platform.iconOnly ? "sr-only" : undefined}>
-            {platform.label}
-          </span>
+          <span>{platform.label}</span>
         </li>
       ))}
     </ul>

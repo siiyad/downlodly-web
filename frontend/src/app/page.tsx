@@ -36,7 +36,6 @@ import {
 import {
   DEFAULT_HELPER_PORT,
   checkHelperConnection,
-  clearHelperPairing,
   consumePairingFragment,
   dismissDesktopPromo,
   shouldShowDesktopPromo,
@@ -235,17 +234,6 @@ export default function HomePage() {
   const handleDismissDesktopPromo = useCallback(() => {
     dismissDesktopPromo();
     setShowDesktopPromo(false);
-  }, []);
-
-  const handleDisconnectHelper = useCallback(() => {
-    clearHelperPairing();
-    setPairingError(null);
-    setCookiesTxt("");
-    setJobTokens({});
-    setDownloadTickets({});
-    void checkHelperConnection({ userInitiated: false, pairingOverride: null }).then(
-      (next) => setHelperState(next),
-    );
   }, []);
 
   const handleRequestDownloadTicket = useCallback(
@@ -713,24 +701,12 @@ export default function HomePage() {
       ? Boolean(probeData || isProbing || activeJob || directStream)
       : Boolean(localFile);
 
-  const helperMenu =
-    helperMode && helperState.status === "connected"
-      ? {
-          port: helperState.port,
-          sameOrigin: helperState.sameOrigin,
-          ytdlpVersion: helperState.info?.ytdlp_version ?? null,
-          saveDirName: helperState.info?.save_dir_name ?? null,
-          onDisconnect: handleDisconnectHelper,
-        }
-      : null;
-
   return (
     <div id="top" className="min-h-dvh flex flex-col bg-white text-[#0f172a]">
       <TopBar
         historyCount={historyItems.length}
         onOpenHistory={() => setHistoryOpen(true)}
         onResetHome={handleResetHome}
-        helperMenu={helperMenu}
       />
 
       <main
@@ -819,8 +795,29 @@ export default function HomePage() {
         </div>
       </main>
 
-      <footer className="py-5 px-4 text-center border-t border-[#e2e8f0]">
-        <p className="text-xs font-medium text-[#64748b]">Downlodly</p>
+      <footer className="py-5 px-4 text-center border-t border-[#e2e8f0] space-y-1.5">
+        <p className="text-sm font-medium text-[#334155]">Downlodly</p>
+        <p className="text-[13px] text-[#475569] leading-relaxed">
+          Free code signing provided by{" "}
+          <a
+            href="https://signpath.io/"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="underline decoration-[#cbd5e1] underline-offset-2 text-[#334155] hover:text-[#2563eb] hover:decoration-[#2563eb] transition-colors duration-150"
+          >
+            SignPath.io
+          </a>
+          , certificate by{" "}
+          <a
+            href="https://signpath.org/"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="underline decoration-[#cbd5e1] underline-offset-2 text-[#334155] hover:text-[#2563eb] hover:decoration-[#2563eb] transition-colors duration-150"
+          >
+            SignPath Foundation
+          </a>
+          .
+        </p>
       </footer>
 
       <HistoryDrawer

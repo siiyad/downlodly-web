@@ -139,14 +139,14 @@ function DesktopAppPromoDialog({ onDismiss }: { onDismiss: () => void }) {
 
           <h2
             id="desktop-promo-title"
-            className="text-lg font-semibold tracking-tight text-[#0f172a] leading-snug"
+            className="text-[19px] font-semibold tracking-tight text-[#0f172a] leading-snug"
           >
             Get the free Downlodly app for unlimited downloads
           </h2>
 
           <p
             id="desktop-promo-desc"
-            className="text-sm text-[#475569] leading-relaxed"
+            className="text-[15px] text-[#475569] leading-relaxed"
           >
             Install once on your computer to download videos directly through
             your own connection — free, private, open-source, and no server
@@ -161,9 +161,9 @@ function DesktopAppPromoDialog({ onDismiss }: { onDismiss: () => void }) {
               href={primaryOption.url}
               download={primaryOption.filename}
               onClick={() => handleDownloadClick(primaryOption)}
-              className="w-full inline-flex items-center justify-center gap-2 min-h-[42px] px-4 rounded-xl bg-[#2563eb] hover:bg-[#1d4ed8] text-white text-sm font-semibold transition-colors duration-150 no-underline"
+              className="w-full inline-flex items-center justify-center gap-2 min-h-[44px] px-4 rounded-xl bg-[#2563eb] hover:bg-[#1d4ed8] text-white text-[15px] font-semibold transition-colors duration-150 no-underline"
             >
-              <Download size={16} aria-hidden="true" />
+              <Download size={17} aria-hidden="true" />
               <span>{primaryOption.label}</span>
             </a>
           ) : (
@@ -173,9 +173,9 @@ function DesktopAppPromoDialog({ onDismiss }: { onDismiss: () => void }) {
               aria-expanded={otherOpen}
               aria-controls={versionsId}
               onClick={() => setOtherOpen((prev) => !prev)}
-              className="w-full inline-flex items-center justify-center gap-2 min-h-[42px] px-4 rounded-xl bg-[#2563eb] hover:bg-[#1d4ed8] text-white text-sm font-semibold transition-colors duration-150 cursor-pointer"
+              className="w-full inline-flex items-center justify-center gap-2 min-h-[44px] px-4 rounded-xl bg-[#2563eb] hover:bg-[#1d4ed8] text-white text-[15px] font-semibold transition-colors duration-150 cursor-pointer"
             >
-              <Download size={16} aria-hidden="true" />
+              <Download size={17} aria-hidden="true" />
               <span>Download Desktop App</span>
             </button>
           )}
@@ -202,16 +202,16 @@ function DesktopAppPromoDialog({ onDismiss }: { onDismiss: () => void }) {
           <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5">
             <a
               href={DESKTOP_DEEP_LINK_URL}
-              className="inline-flex items-center gap-1 text-xs font-medium text-[#2563eb] hover:text-[#1d4ed8] hover:underline"
+              className="inline-flex items-center gap-1 text-[13px] font-medium text-[#2563eb] hover:text-[#1d4ed8] hover:underline"
             >
               <span>Already installed? Open app</span>
-              <ArrowUpRight size={13} aria-hidden="true" />
+              <ArrowUpRight size={14} aria-hidden="true" />
             </a>
 
             <button
               type="button"
               onClick={onDismiss}
-              className="text-xs font-medium text-[#475569] hover:text-[#0f172a] transition-colors duration-150 cursor-pointer"
+              className="text-[13px] font-medium text-[#334155] hover:text-[#0f172a] transition-colors duration-150 cursor-pointer"
             >
               Continue in browser
             </button>

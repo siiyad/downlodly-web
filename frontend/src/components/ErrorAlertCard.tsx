@@ -36,14 +36,14 @@ export function ErrorAlertCard({ error, onDismiss }: ErrorAlertCardProps) {
             />
           )}
           <div className="space-y-1.5 min-w-0">
-            <h2 className="text-sm font-semibold text-[#0f172a]">
+            <h2 className="text-[15px] font-semibold text-[#0f172a]">
               {error.title}
             </h2>
             <p className="text-sm text-[#334155] leading-relaxed">
               {error.message}
             </p>
             {error.hint ? (
-              <p className="text-xs text-[#475569] leading-relaxed pt-0.5">
+              <p className="text-[13px] text-[#475569] leading-relaxed pt-0.5">
                 {error.hint}
               </p>
             ) : null}
