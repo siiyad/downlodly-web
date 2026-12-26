@@ -153,32 +153,85 @@ jobs:
             fi
           done
 
+      - name: Configure optional Tauri updater signing
+        id: updater-sign
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          if [ -z "${TAURI_SIGNING_PRIVATE_KEY}" ]; then
+            echo "::warning::TAURI_SIGNING_PRIVATE_KEY secret is not configured. Skipping updater artifact signing and latest.json generation; standard installers will still be published."
+            echo "Add TAURI_SIGNING_PRIVATE_KEY (and optional TAURI_SIGNING_PRIVATE_KEY_PASSWORD) in GitHub repository Secrets, and paste the matching Ed25519 public key into desktop/src-tauri/tauri.conf.json."
+            printf '{"bundle":{"createUpdaterArtifacts":false}}\n' > desktop/src-tauri/tauri.nosign.conf.json
+            echo "enabled=false" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+
+          PUBKEY="$(node -p "const c = require('./desktop/src-tauri/tauri.conf.json'); (c.plugins && c.plugins.updater && c.plugins.updater.pubkey) || ''")"
+          if [ -z "${PUBKEY}" ] || [ "${PUBKEY}" = "REPLACE_WITH_TAURI_SIGNING_PUBLIC_KEY" ]; then
+            echo "::error::TAURI_SIGNING_PRIVATE_KEY is set, but desktop/src-tauri/tauri.conf.json still has a placeholder plugins.updater.pubkey. Paste your generated .key.pub contents before tagging a release."
+            exit 1
+          fi
+          echo "Updater signing enabled with configured Ed25519 public key."
+          echo "enabled=true" >> "${GITHUB_OUTPUT}"
+
       - name: Build Tauri installers
         working-directory: desktop
         shell: bash
         env:
           WINDOWS_SIGNED: ${{ steps.win-sign.outputs.signed }}
+          UPDATER_ENABLED: ${{ steps.updater-sign.outputs.enabled }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
-          EXTRA_ARGS=""
+          EXTRA_ARGS=()
           if [ "${WINDOWS_SIGNED}" = "true" ] && [ -f src-tauri/tauri.sign.conf.json ]; then
-            EXTRA_ARGS="--config src-tauri/tauri.sign.conf.json"
+            EXTRA_ARGS+=(--config src-tauri/tauri.sign.conf.json)
           fi
-          npx --yes @tauri-apps/cli@2 build --target "${{ matrix.target }}" --bundles "${{ matrix.bundles }}" ${EXTRA_ARGS}
+          if [ "${UPDATER_ENABLED}" = "false" ] && [ -f src-tauri/tauri.nosign.conf.json ]; then
+            EXTRA_ARGS+=(--config src-tauri/tauri.nosign.conf.json)
+          fi
+          npx --yes @tauri-apps/cli@2 build --target "${{ matrix.target }}" --bundles "${{ matrix.bundles }}" "${EXTRA_ARGS[@]}"
 
       - name: Clean temporary signing override
-        if: always() && matrix.platform == 'windows-latest'
-        shell: pwsh
+        if: always()
+        shell: bash
         run: |
-          Remove-Item -Path desktop/src-tauri/tauri.sign.conf.json -Force -ErrorAction SilentlyContinue
-          Remove-Item -Path certificate -Recurse -Force -ErrorAction SilentlyContinue
+          rm -f desktop/src-tauri/tauri.sign.conf.json desktop/src-tauri/tauri.nosign.conf.json
+          rm -rf certificate
 
       - name: Collect installers for ${{ matrix.label }}
         shell: bash
+        env:
+          MATRIX_LABEL: ${{ matrix.label }}
         run: |
-          mkdir -p artifacts/${{ matrix.label }}
+          mkdir -p "artifacts/${MATRIX_LABEL}"
           BUNDLE_DIR="desktop/src-tauri/target/${{ matrix.target }}/release/bundle"
-          find "${BUNDLE_DIR}" -maxdepth 2 -type f \( -name "*.msi" -o -name "*.exe" -o -name "*.dmg" -o -name "*.AppImage" -o -name "*.deb" \) -exec cp {} "artifacts/${{ matrix.label }}/" \;
-          ls -la "artifacts/${{ matrix.label }}"
+          APP_VERSION="$(node -p "require('./desktop/src-tauri/tauri.conf.json').version")"
+
+          find "${BUNDLE_DIR}" -maxdepth 3 -type f \( \
+            -name "*.msi" -o -name "*.exe" -o -name "*.dmg" -o -name "*.AppImage" -o -name "*.deb" -o \
+            -name "*.app.tar.gz" -o -name "*.nsis.zip" -o -name "*.msi.zip" -o -name "*.AppImage.tar.gz" -o \
+            -name "*.sig" \
+          \) -exec cp {} "artifacts/${MATRIX_LABEL}/" \;
+
+          # Disambiguate macOS updater archives so arm64 and x64 do not collide when merged.
+          if [ "${MATRIX_LABEL}" = "macos-arm64" ] || [ "${MATRIX_LABEL}" = "macos-x64" ]; then
+            ARCH_SUFFIX="aarch64"
+            if [ "${MATRIX_LABEL}" = "macos-x64" ]; then
+              ARCH_SUFFIX="x64"
+            fi
+            for archive in "artifacts/${MATRIX_LABEL}"/*.app.tar.gz; do
+              [ -f "${archive}" ] || continue
+              NEW_NAME="Downlodly_${APP_VERSION}_${ARCH_SUFFIX}.app.tar.gz"
+              mv -f "${archive}" "artifacts/${MATRIX_LABEL}/${NEW_NAME}"
+              if [ -f "${archive}.sig" ]; then
+                mv -f "${archive}.sig" "artifacts/${MATRIX_LABEL}/${NEW_NAME}.sig"
+              fi
+            done
+          fi
+
+          ls -la "artifacts/${MATRIX_LABEL}"
 
       - name: Upload platform artifacts
         uses: actions/upload-artifact@v4
@@ -227,6 +280,84 @@ jobs:
           copy_stable "Downlodly_*_amd64.AppImage" "Downlodly-Linux-x64.AppImage"
           copy_stable "Downlodly_*_amd64.deb" "Downlodly-Linux-x64.deb"
           ls -lh
+
+      - name: Generate latest.json updater manifest
+        shell: bash
+        working-directory: release-assets
+        env:
+          REF_NAME: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          python3 - <<'PY'
+          import datetime
+          import fnmatch
+          import json
+          import os
+          from pathlib import Path
+
+          root = Path(".")
+          sig_files = sorted(p.name for p in root.iterdir() if p.is_file() and p.name.endswith(".sig"))
+          if not sig_files:
+              print("::warning::No .sig updater artifacts found (TAURI_SIGNING_PRIVATE_KEY likely unset). Skipping latest.json generation.")
+              raise SystemExit(0)
+
+          ref = os.environ["REF_NAME"]
+          repo = os.environ["REPO"]
+          version = ref.removeprefix("desktop-v")
+          base_url = f"https://github.com/{repo}/releases/download/{ref}"
+
+          def find_signed(patterns):
+              for pattern in patterns:
+                  matches = sorted(
+                      p.name for p in root.iterdir()
+                      if p.is_file()
+                      and not p.name.endswith(".sig")
+                      and fnmatch.fnmatch(p.name, pattern)
+                      and (root / f"{p.name}.sig").is_file()
+                  )
+                  if len(matches) == 1:
+                      name = matches[0]
+                      sig = (root / f"{name}.sig").read_text(encoding="utf-8").strip()
+                      return {"url": f"{base_url}/{name}", "signature": sig}
+                  if len(matches) > 1:
+                      raise SystemExit(f"Ambiguous signed artifacts for pattern {pattern}: {matches}")
+              return None
+
+          platforms = {}
+          win_nsis = find_signed(["Downlodly_*_x64-setup.nsis.zip", "Downlodly_*_x64-setup.exe"])
+          win_msi = find_signed(["Downlodly_*_x64*.msi.zip", "Downlodly_*_x64*.msi"])
+          mac_arm = find_signed(["Downlodly_*_aarch64.app.tar.gz"])
+          mac_x64 = find_signed(["Downlodly_*_x64.app.tar.gz"])
+          linux_appimage = find_signed(["Downlodly_*_amd64.AppImage.tar.gz", "Downlodly_*_amd64.AppImage"])
+
+          if win_nsis:
+              platforms["windows-x86_64"] = win_nsis
+              platforms["windows-x86_64-nsis"] = win_nsis
+          elif win_msi:
+              platforms["windows-x86_64"] = win_msi
+          if win_msi:
+              platforms["windows-x86_64-msi"] = win_msi
+          if mac_arm:
+              platforms["darwin-aarch64"] = mac_arm
+          if mac_x64:
+              platforms["darwin-x86_64"] = mac_x64
+          if linux_appimage:
+              platforms["linux-x86_64"] = linux_appimage
+
+          required = ["windows-x86_64", "darwin-aarch64", "darwin-x86_64", "linux-x86_64"]
+          missing = [key for key in required if key not in platforms]
+          if missing:
+              raise SystemExit(f"Incomplete signed updater artifacts; missing platforms: {missing} (found sigs: {sig_files})")
+
+          manifest = {
+              "version": version,
+              "notes": f"Downlodly Desktop v{version}. Release notes: https://github.com/{repo}/releases/tag/{ref}",
+              "pub_date": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "platforms": platforms,
+          }
+          Path("latest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+          print("Generated latest.json for platforms:", ", ".join(sorted(platforms)))
+          PY
 
       - name: Generate SHA256SUMS.txt
         working-directory: release-assets

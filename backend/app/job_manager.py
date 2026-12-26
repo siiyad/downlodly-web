@@ -103,6 +103,197 @@ _MIME_OVERRIDES = {
     "wav": "audio/wav",
 }
 
+_SUBTITLE_CODEC_BY_CONTAINER: dict[ContainerFormat, str] = {
+    ContainerFormat.MP4: "mov_text",
+    ContainerFormat.MKV: "srt",
+    ContainerFormat.WEBM: "webvtt",
+}
+
+_SUBTITLE_EXTENSIONS = (".srt", ".vtt")
+
+_SUBTITLE_LANG_MAP: dict[str, str] = {
+    "en": "eng",
+    "es": "spa",
+    "fr": "fra",
+    "de": "deu",
+    "pt": "por",
+    "it": "ita",
+    "ru": "rus",
+    "ja": "jpn",
+    "ko": "kor",
+    "zh": "zho",
+    "ar": "ara",
+    "hi": "hin",
+    "nl": "nld",
+    "pl": "pol",
+    "tr": "tur",
+    "sv": "swe",
+    "uk": "ukr",
+    "vi": "vie",
+    "id": "ind",
+    "th": "tha",
+}
+
+
+def _normalize_subtitle_lang(raw_tag: str | None) -> str | None:
+    if not raw_tag:
+        return None
+    primary = raw_tag.strip().lower().split("-", 1)[0].split("_", 1)[0]
+    if not primary or not primary.isalpha():
+        return None
+    if primary in _SUBTITLE_LANG_MAP:
+        return _SUBTITLE_LANG_MAP[primary]
+    return primary if len(primary) == 3 else None
+
+
+def _find_subtitle_files(item_stage_dir: Path, container: ContainerFormat) -> list[tuple[Path, str | None]]:
+    """Discover downloaded subtitle files in *item_stage_dir*, deduplicated per language."""
+    if not item_stage_dir.is_dir():
+        return []
+
+    prefer_ext = ".vtt" if container == ContainerFormat.WEBM else ".srt"
+    by_lang: dict[str, tuple[Path, str | None]] = {}
+
+    for path in sorted(item_stage_dir.iterdir(), key=lambda p: p.name.lower()):
+        if not path.is_file() or not path.name.startswith("source."):
+            continue
+        ext = path.suffix.lower()
+        if ext not in _SUBTITLE_EXTENSIONS:
+            continue
+        try:
+            if path.stat().st_size <= 0:
+                continue
+        except OSError:
+            continue
+
+        stem_rest = path.stem.removeprefix("source").lstrip(".")
+        lang = _normalize_subtitle_lang(stem_rest)
+        key = lang or stem_rest.lower() or "und"
+        existing = by_lang.get(key)
+        if existing is None or (ext == prefer_ext and existing[0].suffix.lower() != prefer_ext):
+            by_lang[key] = (path, lang)
+
+    return list(by_lang.values())
+
+
+def _embed_subtitles_best_effort(
+    dest_file: Path,
+    subtitle_files: list[tuple[Path, str | None]],
+    container: ContainerFormat,
+    cancel_event: threading.Event,
+    timeout_seconds: float = 120.0,
+) -> tuple[bool, str]:
+    """Mux subtitle tracks into *dest_file* atomically without ever failing a completed video download."""
+    codec = _SUBTITLE_CODEC_BY_CONTAINER.get(container)
+    if codec is None:
+        return False, "Subtitle embedding skipped for this container."
+    if not subtitle_files:
+        return False, "No subtitles were available to embed."
+
+    tmp_dest = dest_file.with_name(f".{dest_file.stem}.subtmp{dest_file.suffix}")
+    cmd: list[str] = [
+        _resolve_binary("ffmpeg"),
+        "-y",
+        "-nostdin",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-i",
+        str(dest_file),
+    ]
+    for sub_path, _lang in subtitle_files:
+        cmd.extend(["-i", str(sub_path)])
+
+    cmd.extend(["-map", "0"])
+    for idx in range(1, len(subtitle_files) + 1):
+        cmd.extend(["-map", f"{idx}:s:0"])
+
+    cmd.extend(["-c", "copy", "-c:s", codec])
+    for out_idx, (_sub_path, lang) in enumerate(subtitle_files):
+        if lang:
+            cmd.extend([f"-metadata:s:s:{out_idx}", f"language={lang}"])
+    if container == ContainerFormat.MP4:
+        cmd.extend(["-movflags", "+faststart"])
+    cmd.append(str(tmp_dest))
+
+    popen_kwargs: dict[str, Any] = {}
+    if os.name == "nt":
+        popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+    else:
+        popen_kwargs["start_new_session"] = True
+
+    try:
+        proc = subprocess.Popen(
+            cmd,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            **popen_kwargs,
+        )
+    except OSError as exc:
+        print(f"[ffmpeg subtitle WARN] could not launch ffmpeg: {exc}", flush=True)
+        tmp_dest.unlink(missing_ok=True)
+        return False, "Subtitle embedding skipped; kept downloaded video."
+
+    stderr_lines: deque[str] = deque(maxlen=20)
+
+    def _drain_stderr() -> None:
+        if proc.stderr is None:
+            return
+        try:
+            for line in proc.stderr:
+                stripped = line.rstrip()
+                if stripped:
+                    stderr_lines.append(stripped)
+        except Exception:
+            pass
+        finally:
+            try:
+                proc.stderr.close()
+            except Exception:
+                pass
+
+    stderr_thread = threading.Thread(target=_drain_stderr, daemon=True)
+    stderr_thread.start()
+
+    started_at = time.monotonic()
+    try:
+        while proc.poll() is None:
+            if cancel_event.is_set():
+                _terminate_process_tree(proc)
+                stderr_thread.join(timeout=1.0)
+                tmp_dest.unlink(missing_ok=True)
+                raise JobCancelledError("Job cancelled during subtitle embedding.")
+            if time.monotonic() - started_at > timeout_seconds:
+                _terminate_process_tree(proc)
+                stderr_thread.join(timeout=1.0)
+                print(f"[ffmpeg subtitle WARN] timed out after {timeout_seconds:.0f}s", flush=True)
+                tmp_dest.unlink(missing_ok=True)
+                return False, "Subtitle embedding skipped; kept downloaded video."
+            cancel_event.wait(0.2)
+
+        stderr_thread.join(timeout=2.0)
+        if proc.returncode != 0 or not tmp_dest.is_file() or tmp_dest.stat().st_size <= 0:
+            stderr_text = "\n".join(stderr_lines).strip()
+            if stderr_text:
+                print(f"[ffmpeg subtitle WARN] rc={proc.returncode} {stderr_text[:400]}", flush=True)
+            tmp_dest.unlink(missing_ok=True)
+            return False, "Subtitle embedding skipped; kept downloaded video."
+
+        os.replace(tmp_dest, dest_file)
+        count = len(subtitle_files)
+        label = "track" if count == 1 else "tracks"
+        return True, f"Embedded {count} subtitle {label}."
+    except JobCancelledError:
+        raise
+    except Exception as exc:
+        print(f"[ffmpeg subtitle WARN] unexpected error: {exc}", flush=True)
+        tmp_dest.unlink(missing_ok=True)
+        return False, "Subtitle embedding skipped; kept downloaded video."
+
 
 def _utc_now() -> datetime:
     return datetime.now(timezone.utc)
@@ -1119,9 +1310,10 @@ class JobManager:
                 "fragment_retries": 2,
                 "extractor_retries": 0,
                 "max_filesize": self.settings.max_filesize_mb * 1024 * 1024,
-                "writesubtitles": req.embed_subtitles,
-                "writeautomaticsub": req.embed_subtitles,
+                "writesubtitles": req.embed_subtitles and not is_audio_job,
+                "writeautomaticsub": req.embed_subtitles and not is_audio_job,
                 "subtitleslangs": ["en"],
+                "subtitlesformat": "srt/vtt/best",
                 "postprocessor_args": {"ffmpeg": ["-nostdin"]},
             }
             if not is_audio_job and req.container in (
@@ -1350,6 +1542,22 @@ class JobManager:
                 cancel_event=cancel_event,
                 timeout_seconds=float(self.settings.ffmpeg_timeout_seconds),
             )
+
+            # Best-effort subtitle embedding for supported video containers (never fails the job).
+            if req.embed_subtitles and not is_audio_job:
+                if has_clip:
+                    self._append_log(job, "Subtitle embedding skipped for clipped segments.")
+                else:
+                    sub_files = _find_subtitle_files(item_stage_dir, req.container)
+                    _embedded_ok, sub_msg = _embed_subtitles_best_effort(
+                        dest_file=dest_file,
+                        subtitle_files=sub_files,
+                        container=req.container,
+                        cancel_event=cancel_event,
+                        timeout_seconds=min(float(self.settings.ffmpeg_timeout_seconds), 120.0),
+                    )
+                    self._append_log(job, f"[{item_pos + 1}/{total_items}] {sub_msg}")
+                    self._emit_from_thread(job)
 
             # Metadata & Cover Art Tagging
             embedded_tags: dict[str, str] = {}

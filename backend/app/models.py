@@ -274,6 +274,7 @@ class HelperInfoResponse(BaseModel):
     pot_configured: bool
     local_mode: bool
     save_dir_name: str | None = None
+    active_jobs: int = 0
 
 
 class DownloadTicketResponse(BaseModel):

@@ -25,9 +25,12 @@ A clean, minimal, zero-terminal desktop wrapper around `downlodly-helper` and th
 
 ## Features
 - **Single instance & deep link:** Registers `downlodly://` so clicking `Already installed? Open app` on the website focuses the existing window instead of spawning a second server.
-- **System tray menu:** `Open Downlodly`, `Open Downloads Folder`, `Update yt-dlp`, `Launch at Login` (opt-in, **OFF** by default), `Restart Helper`, `Quit`.
+- **1-click in-app auto-updater:** Uses `tauri-plugin-updater` strictly from Rust (zero extra IPC permissions granted to `http://127.0.0.1:17860`), checking `https://github.com/siiyad/downlodly-web/releases/latest/download/latest.json` silently after launch and on demand via **Check for Updates** in the tray menu. Never interrupts an active download.
+- **Safe helper wheel upgrades:** Compares a SHA-256 content stamp for the bundled `downlodly_helper-*.whl` so desktop upgrades reinstall only `downlodly-helper` when the wheel changes — preserving `config.json`, your pairing token, `~/Downloads/Downlodly`, and any newer user-updated `yt-dlp`.
+- **System tray menu:** `Open Downlodly`, `Open Downloads Folder`, `Check for Updates`, `Update yt-dlp`, `Launch at Login` (opt-in, **OFF** by default), `Restart Helper`, `Quit`.
+- **Quiet `yt-dlp` update awareness:** Checks PyPI at most once every 24 hours in the background and surfaces a calm tray reminder when a newer `yt-dlp` is available (never silently mutates `yt-dlp` during a download).
 - **Clean teardown:** Closing the window or clicking `Quit` terminates the `downlodly-helper` process tree and any child `ffmpeg`/`yt-dlp` subprocesses (no orphans on Windows/macOS/Linux).
-- **One-click `yt-dlp` updates:** Runs `uv pip install --python <venv_python> --upgrade yt-dlp[default] yt-dlp-ejs` with a clear success or error dialog.
+- **One-click `yt-dlp` updates:** Runs `uv pip install --python <venv_python> --upgrade yt-dlp[default] yt-dlp-ejs` with a clear success or error dialog (blocked while a download is running).
 
 ## Building Locally
 
@@ -59,6 +62,7 @@ Release workflows include optional code-signing hooks, skipped gracefully when s
 - **macOS Gatekeeper:** Right-click `Downlodly.app` → **Open**, or run `xattr -cr /Applications/Downlodly.app` once. Verify against `SHA256SUMS.txt`.
 - **Linux:** Mark `.AppImage` executable (`chmod +x Downlodly_*.AppImage`) or install the `.deb` package (`sudo dpkg -i downlodly_*.deb`).
 
-### Optional Code-Signing Secrets (GitHub Actions)
+### Optional Code-Signing & Auto-Updater Secrets (GitHub Actions)
+- **In-app auto-updater (Ed25519):** `TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` (matching public key goes into `desktop/src-tauri/tauri.conf.json` under `plugins.updater.pubkey`; never commit the private key). If the secret is unset, CI gracefully skips updater signing and `latest.json` generation while still publishing standard installers and `SHA256SUMS.txt`.
 - **Windows:** `WINDOWS_CERTIFICATE` (base64-encoded `.pfx`), `WINDOWS_CERTIFICATE_PASSWORD`
 - **macOS:** `APPLE_CERTIFICATE` (base64-encoded `.p12`), `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID`
