@@ -16,7 +16,12 @@ class ClassifiedMediaError:
     status_code: int = 422
 
 
-def classify_media_error(raw_error: Exception | str, context: str = "inspect") -> ClassifiedMediaError:
+def classify_media_error(
+    raw_error: Exception | str,
+    context: str = "inspect",
+    *,
+    local_mode: bool = False,
+) -> ClassifiedMediaError:
     """Map raw extractor errors into clean, structured consumer-friendly errors.
 
     Never returns raw CLI flags, truncated stderr fragments, or internal paths.
@@ -53,6 +58,17 @@ def classify_media_error(raw_error: Exception | str, context: str = "inspect") -
         "restricted profile",
     )
     if any(marker in lowered for marker in cloud_block_markers):
+        if local_mode:
+            return ClassifiedMediaError(
+                code="CLOUD_HOST_RESTRICTED",
+                title="Platform requires sign-in or rate-limited this connection",
+                message=(
+                    "This platform requires an authenticated session or temporarily rate-limited automated requests "
+                    "from your current connection. Your link is valid, and nothing was downloaded."
+                ),
+                hint="Wait briefly and retry, or provide domain-scoped cookies.txt in your local helper.",
+                status_code=422,
+            )
         return ClassifiedMediaError(
             code="CLOUD_HOST_RESTRICTED",
             title="Platform requires sign-in or blocks cloud servers",

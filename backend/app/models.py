@@ -5,7 +5,22 @@ from __future__ import annotations
 from datetime import datetime
 from enum import Enum
 from typing import Any
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+
+
+def _validate_optional_format_id(value: str | None) -> str | None:
+    if value is None:
+        return None
+    cleaned = value.strip()
+    if not cleaned:
+        return None
+    if len(cleaned) > 128:
+        raise ValueError("format_id exceeds maximum supported length (128).")
+    if cleaned.startswith("-"):
+        raise ValueError("format_id cannot start with '-'.")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in cleaned):
+        raise ValueError("format_id contains invalid control characters.")
+    return cleaned
 
 
 class ErrorBody(BaseModel):
@@ -126,7 +141,7 @@ class CreateJobRequest(BaseModel):
     url: str | None = Field(default=None, max_length=2048)
     items: list[BatchItemInput] = Field(default_factory=list, max_length=50)
     mode: JobMode = JobMode.VIDEO
-    format_id: str | None = Field(default=None, max_length=120)
+    format_id: str | None = Field(default=None, max_length=128)
     quality_preset: str = Field(default="best", max_length=24)  # best, 2160p, 1440p, 1080p, 720p, 480p
     container: ContainerFormat = ContainerFormat.MP4
     audio_bitrate: str = Field(default="320k", pattern=r"^(320k|256k|192k|128k)$")
@@ -137,6 +152,11 @@ class CreateJobRequest(BaseModel):
     clip_end: str | None = Field(default=None, max_length=20)
     cookies_txt: str | None = Field(default=None, max_length=524288)
     organization: OrganizationConfig = Field(default_factory=OrganizationConfig)
+
+    @field_validator("format_id")
+    @classmethod
+    def _check_format_id(cls, value: str | None) -> str | None:
+        return _validate_optional_format_id(value)
 
 
 class JobStage(str, Enum):
@@ -222,7 +242,7 @@ class StreamDownloadRequest(BaseModel):
     image_max_width: int | None = Field(default=None, ge=64, le=8192)
     container: ContainerFormat = ContainerFormat.MP4
     audio_bitrate: str = Field(default="320k", pattern=r"^(320k|256k|192k|128k)$")
-    format_id: str | None = Field(default=None, max_length=120)
+    format_id: str | None = Field(default=None, max_length=128)
     quality_preset: str = Field(default="best", max_length=24)
     title: str | None = Field(default=None, max_length=150)
     artist: str | None = Field(default=None, max_length=120)
@@ -230,6 +250,40 @@ class StreamDownloadRequest(BaseModel):
     year: str | None = Field(default=None, max_length=12)
     genre: str | None = Field(default=None, max_length=60)
 
+    @field_validator("format_id")
+    @classmethod
+    def _check_format_id(cls, value: str | None) -> str | None:
+        return _validate_optional_format_id(value)
+
 
 class HealthResponse(BaseModel):
     status: str = "ok"
+    protocol: int | None = None
+
+
+class HelperInfoResponse(BaseModel):
+    status: str = "ok"
+    protocol: int = 1
+    helper_version: str
+    ytdlp_version: str
+    ffmpeg_available: bool
+    ffprobe_available: bool
+    deno_available: bool
+    node_available: bool
+    aria2c_available: bool
+    pot_configured: bool
+    local_mode: bool
+    save_dir_name: str | None = None
+
+
+class DownloadTicketResponse(BaseModel):
+    ticket: str
+    expires_at: datetime
+    download_url: str
+    file_url_base: str
+
+
+class SaveLocalResponse(BaseModel):
+    saved_count: int
+    directory_name: str
+    relative_paths: list[str]

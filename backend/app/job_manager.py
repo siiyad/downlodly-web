@@ -6,12 +6,15 @@ import asyncio
 from collections import deque
 import hashlib
 import hmac
+import io
 import json
 import mimetypes
 import os
+import random
 import re
 import secrets
 import shutil
+import signal
 import subprocess
 import threading
 import time
@@ -20,8 +23,8 @@ import zipfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, AsyncIterator
+from urllib.parse import urlparse
 
-import httpx
 import yt_dlp
 
 from app.config import Settings
@@ -40,6 +43,7 @@ from app.prober import _is_pinterest_host, resolve_pinterest_canonical_url
 from app.security import (
     UnsafeURLError,
     build_organized_relpath,
+    fetch_safe_bytes_sync,
     safe_resolve_under,
     temporary_cookies_file,
     validate_external_url,
@@ -48,8 +52,15 @@ from app.tagger import embed_media_metadata, format_ffmpeg_time, parse_timestamp
 from app.ytdlp_helpers import (
     SanitizedYtdlpLogger,
     build_base_ydl_opts,
+    build_exact_format_selector,
     build_speed_ydl_opts,
+    resolve_binary,
     should_retry_with_fallback_clients,
+)
+
+_BROWSER_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 )
 
 
@@ -105,14 +116,21 @@ def _sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _format_selector_for_request(req: CreateJobRequest) -> str:
+def _format_selector_for_request(req: CreateJobRequest) -> Any:
     fmt_id = (req.format_id or "").strip()
-    if req.mode == JobMode.AUDIO or req.container in _AUDIO_CONTAINERS:
-        if fmt_id and fmt_id != "direct" and not fmt_id.startswith("ffprobe-"):
-            return f"{fmt_id}/bestaudio/best"
-        return "bestaudio/best"
-
+    is_audio = req.mode == JobMode.AUDIO or req.container in _AUDIO_CONTAINERS
     prefer_mp4 = req.container == ContainerFormat.MP4
+
+    if fmt_id and fmt_id != "direct" and not fmt_id.startswith("ffprobe-"):
+        return build_exact_format_selector(
+            fmt_id,
+            is_audio=is_audio,
+            prefer_mp4=prefer_mp4,
+            single_stream_only=False,
+        )
+
+    if is_audio:
+        return "bestaudio/best"
 
     if fmt_id.startswith("ffprobe-h"):
         height_part = fmt_id.removeprefix("ffprobe-h")
@@ -126,16 +144,6 @@ def _format_selector_for_request(req: CreateJobRequest) -> str:
                     f"bestvideo[height<={h}]+bestaudio/best[height<={h}]/bestvideo+bestaudio/best"
                 )
             return f"bestvideo[height<={h}]+bestaudio/best[height<={h}]/bestvideo+bestaudio/best"
-
-    if fmt_id and fmt_id != "direct" and not fmt_id.startswith("ffprobe-"):
-        if prefer_mp4:
-            return (
-                f"{fmt_id}+bestaudio[acodec^=mp4a]/{fmt_id}+bestaudio[ext=m4a]/"
-                f"{fmt_id}+bestaudio/{fmt_id}/"
-                "bestvideo[vcodec^=avc1]+bestaudio[acodec^=mp4a]/"
-                "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best"
-            )
-        return f"{fmt_id}+bestaudio/{fmt_id}/bestvideo+bestaudio/best"
 
     height_map = {
         "2160p": 2160,
@@ -166,47 +174,114 @@ def _format_selector_for_request(req: CreateJobRequest) -> str:
     return "bestvideo+bestaudio/best"
 
 
-def _fetch_thumbnail_sync(thumb_url: str | None) -> tuple[bytes | None, str]:
+def _origin_referer(url: str) -> str | None:
+    parsed = urlparse(url)
+    if parsed.scheme in ("http", "https") and parsed.hostname:
+        return f"{parsed.scheme}://{parsed.netloc}/"
+    return None
+
+
+def _convert_webp_to_jpeg(raw_bytes: bytes) -> bytes:
+    from PIL import Image, ImageOps
+
+    with Image.open(io.BytesIO(raw_bytes)) as src:
+        img = ImageOps.exif_transpose(src)
+        if img.mode in ("RGBA", "LA", "P"):
+            bg = Image.new("RGB", img.size, (255, 255, 255))
+            rgba = img.convert("RGBA")
+            bg.paste(rgba, mask=rgba.split()[3])
+            img = bg
+        elif img.mode != "RGB":
+            img = img.convert("RGB")
+        buf = io.BytesIO()
+        img.save(buf, format="JPEG", quality=90, optimize=True)
+        return buf.getvalue()
+
+
+def _fetch_thumbnail_sync(
+    thumb_url: str | None,
+    *,
+    proxy: str | None = None,
+    referer: str | None = None,
+) -> tuple[bytes | None, str]:
     if not thumb_url:
         return None, "image/jpeg"
-    try:
-        safe_thumb = validate_external_url(thumb_url)
-    except UnsafeURLError:
-        return None, "image/jpeg"
+    req_headers = {"User-Agent": _BROWSER_UA}
+    ref = referer or _origin_referer(thumb_url)
+    if ref:
+        req_headers["Referer"] = ref
 
     try:
-        with httpx.Client(timeout=10.0, follow_redirects=False) as client:
-            resp = client.get(safe_thumb, headers={"User-Agent": "Downlodly/1.0"})
-            if resp.status_code != 200:
-                return None, "image/jpeg"
-            ctype = resp.headers.get("content-type", "").split(";")[0].strip().lower()
-            if ctype not in ("image/jpeg", "image/jpg", "image/png", "image/webp"):
-                return None, "image/jpeg"
-            if len(resp.content) > 6 * 1024 * 1024:
-                return None, "image/jpeg"
-            if ctype == "image/webp":
-                # Convert webp artwork to jpeg via ffmpeg in memory if needed, or skip for ID3/MP4 compatibility
-                return None, "image/jpeg"
-            return resp.content, "image/png" if ctype == "image/png" else "image/jpeg"
+        _final_url, status, headers, data = fetch_safe_bytes_sync(
+            thumb_url,
+            max_bytes=6 * 1024 * 1024,
+            timeout=10.0,
+            proxy=proxy,
+            max_redirects=4,
+            headers=req_headers,
+        )
+    except (UnsafeURLError, ValueError):
+        return None, "image/jpeg"
     except Exception:
         return None, "image/jpeg"
+
+    if status != 200 or not data:
+        return None, "image/jpeg"
+    lower_headers = {k.lower(): v for k, v in headers.items()}
+    ctype = lower_headers.get("content-type", "").split(";", 1)[0].strip().lower()
+    if ctype not in ("image/jpeg", "image/jpg", "image/png", "image/webp"):
+        return None, "image/jpeg"
+    if ctype == "image/webp":
+        try:
+            return _convert_webp_to_jpeg(data), "image/jpeg"
+        except Exception:
+            return None, "image/jpeg"
+    return data, "image/png" if ctype == "image/png" else "image/jpeg"
 
 
 def _resolve_binary(name: str) -> str:
     """Resolve an executable from PATH, falling back to bundled imageio-ffmpeg if needed."""
-    found = shutil.which(name)
-    if found:
-        return found
-    if name == "ffmpeg":
-        try:
-            import imageio_ffmpeg
+    return resolve_binary(name)
 
-            exe = imageio_ffmpeg.get_ffmpeg_exe()
-            if exe and Path(exe).is_file():
-                return exe
-        except Exception:
+
+def _terminate_process_tree(proc: subprocess.Popen[Any]) -> None:
+    """Terminate a subprocess and any spawned children cleanly across Windows and POSIX."""
+    if proc.poll() is not None:
+        return
+    if os.name == "nt":
+        try:
+            proc.terminate()
+            proc.wait(timeout=3)
+            return
+        except subprocess.TimeoutExpired:
             pass
-    return name
+        except OSError:
+            return
+        try:
+            subprocess.run(
+                ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=5,
+            )
+        except Exception:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+    else:
+        try:
+            os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+        except OSError:
+            proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+            except OSError:
+                proc.kill()
 
 
 def _probe_stream_codecs(source_path: Path) -> tuple[str | None, str | None]:
@@ -226,6 +301,8 @@ def _probe_stream_codecs(source_path: Path) -> tuple[str | None, str | None]:
             stdin=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=5,
         )
         data = json.loads(out)
@@ -323,13 +400,21 @@ def _run_ffmpeg_convert(
 
     cmd.append(str(dest_path))
 
+    popen_kwargs: dict[str, Any] = {}
+    if os.name == "nt":
+        popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+    else:
+        popen_kwargs["start_new_session"] = True
+
     proc = subprocess.Popen(
         cmd,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.PIPE,
         text=True,
+        encoding="utf-8",
         errors="replace",
+        **popen_kwargs,
     )
     stderr_lines: deque[str] = deque(maxlen=40)
 
@@ -355,19 +440,11 @@ def _run_ffmpeg_convert(
     started_at = time.monotonic()
     while proc.poll() is None:
         if cancel_event.is_set():
-            proc.terminate()
-            try:
-                proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                proc.kill()
+            _terminate_process_tree(proc)
             stderr_thread.join(timeout=1.0)
             raise JobCancelledError("Job cancelled during FFmpeg conversion.")
         if time.monotonic() - started_at > timeout_seconds:
-            proc.terminate()
-            try:
-                proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                proc.kill()
+            _terminate_process_tree(proc)
             stderr_thread.join(timeout=1.0)
             print(f"[ffmpeg TIMEOUT] exceeded {timeout_seconds:.0f}s", flush=True)
             raise ClassifiedJobError(
@@ -411,7 +488,7 @@ class JobManager:
         self._consume_lock = threading.Lock()
         self._cancel_events: dict[str, threading.Event] = {}
         self._subscribers: dict[str, list[asyncio.Queue[dict[str, Any]]]] = {}
-        self._semaphore = asyncio.Semaphore(settings.max_concurrent_jobs)
+        self._semaphore = asyncio.Semaphore(settings.effective_max_concurrent_jobs)
         self._loop: asyncio.AbstractEventLoop | None = None
         self._load_existing_jobs()
 
@@ -609,7 +686,7 @@ class JobManager:
             items=validated_items,
             created_at=now,
             updated_at=now,
-            expires_at=now + timedelta(seconds=self.settings.job_ttl_seconds),
+            expires_at=now + timedelta(seconds=self.settings.effective_job_ttl_seconds),
             organization_template=req.organization.folder_template,
         )
         self._append_log(job, f"Queued {len(validated_items)} item(s) for {req.container.value.upper()}.")
@@ -650,7 +727,7 @@ class JobManager:
             JobStage.PACKAGING,
         ):
             job.status = JobStage.CANCELLED
-            job.expires_at = _utc_now() + timedelta(seconds=max(self.settings.job_ttl_seconds, 180))
+            job.expires_at = _utc_now() + timedelta(seconds=max(self.settings.effective_job_ttl_seconds, 180))
             self._append_log(job, "Cancellation requested by user.")
             self._save_job(job)
             self._emit_event(job)
@@ -668,6 +745,58 @@ class JobManager:
         shutil.rmtree(self._job_dir(job_id), ignore_errors=True)
         return True
 
+    def ensure_zip_bundle(self, job_id: str) -> tuple[Path, str, str] | None:
+        """Build bundle.zip lazily on demand (used in local mode for single-file zip requests)."""
+        job = self.jobs.get(job_id)
+        if job is None or job.status != JobStage.COMPLETED or not job.outputs:
+            return None
+        job_dir = self._job_dir(job_id)
+        output_root = job_dir / "output"
+        zip_path = job_dir / "bundle.zip"
+        if not zip_path.exists():
+            with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                for out in job.outputs:
+                    file_path = safe_resolve_under(output_root, out.relative_path)
+                    if file_path.is_file():
+                        zf.write(file_path, arcname=out.relative_path)
+            job.zip_ready = True
+            job.zip_size_bytes = zip_path.stat().st_size
+            self._save_job(job)
+        return zip_path, f"downlodly-{job_id}.zip", "application/zip"
+
+    def save_job_to_save_dir(self, job_id: str) -> tuple[Path, list[str]]:
+        """Copy completed job outputs strictly inside the user-configured local save directory."""
+        job = self.jobs.get(job_id)
+        if job is None or job.status != JobStage.COMPLETED or not job.outputs:
+            raise FileNotFoundError("Completed output not available for this job.")
+        output_root = self._job_dir(job_id) / "output"
+        save_root = self.settings.effective_save_dir.resolve()
+        save_root.mkdir(parents=True, exist_ok=True)
+        saved_relpaths: list[str] = []
+
+        for out in job.outputs:
+            src_path = safe_resolve_under(output_root, out.relative_path)
+            if not src_path.is_file():
+                continue
+            dest_path = safe_resolve_under(save_root, out.relative_path)
+            if dest_path.exists():
+                stem = dest_path.stem
+                suffix = dest_path.suffix
+                counter = 2
+                while True:
+                    candidate = dest_path.with_name(f"{stem} ({counter}){suffix}")
+                    if not candidate.exists():
+                        dest_path = candidate
+                        break
+                    counter += 1
+            dest_path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src_path, dest_path)
+            saved_relpaths.append(dest_path.relative_to(save_root).as_posix())
+
+        if not saved_relpaths:
+            raise FileNotFoundError("No completed files were found to save.")
+        return save_root, saved_relpaths
+
     def get_download_target(self, job_id: str, force_zip: bool = False) -> tuple[Path, str, str] | None:
         job = self.jobs.get(job_id)
         if job is None or job.status != JobStage.COMPLETED or not job.outputs:
@@ -675,7 +804,9 @@ class JobManager:
         job_dir = self._job_dir(job_id)
         output_root = job_dir / "output"
         zip_path = job_dir / "bundle.zip"
-        if (force_zip or len(job.outputs) > 1) and zip_path.exists():
+        if force_zip or len(job.outputs) > 1:
+            if not zip_path.exists():
+                return self.ensure_zip_bundle(job_id)
             return zip_path, f"downlodly-{job_id}.zip", "application/zip"
         first = job.outputs[0]
         target = safe_resolve_under(output_root, first.relative_path)
@@ -884,6 +1015,14 @@ class JobManager:
             if cancel_event.is_set():
                 raise JobCancelledError()
 
+            # Jittered residential-IP safety delay between batch/playlist items
+            if item_pos > 0:
+                sleep_min, sleep_max = self.settings.effective_playlist_sleep_range
+                if sleep_max > 0:
+                    delay = random.uniform(sleep_min, sleep_max)
+                    if cancel_event.wait(delay):
+                        raise JobCancelledError()
+
             job.current_item_index = item_pos + 1
             item.status = JobStage.PROBING
             job.status = JobStage.PROBING
@@ -900,7 +1039,9 @@ class JobManager:
             completed_stream_bytes = [0]
             max_item_pct = [0.0]
             is_audio_job = req.mode == JobMode.AUDIO or req.container in _AUDIO_CONTAINERS
-            expect_two_streams = not is_audio_job and "+" in format_selector
+            expect_two_streams = not is_audio_job and (
+                callable(format_selector) or (isinstance(format_selector, str) and "+" in format_selector)
+            )
 
             def _progress_hook(d: dict[str, Any]) -> None:
                 if cancel_event.is_set():
@@ -1011,11 +1152,14 @@ class JobManager:
                     pass
             is_hls_job = req.mode == JobMode.HLS_REMUX or ".m3u8" in target_item_url.lower()
 
-            def _run_download(fallback_clients: bool, *, use_aria2c: bool = True) -> Any:
+            def _run_download(fallback_clients: bool, *, use_aria2c: bool | None = None) -> Any:
+                aria2c_enabled = self.settings.effective_aria2c_enabled if use_aria2c is None else use_aria2c
                 speed_opts = build_speed_ydl_opts(
-                    use_aria2c=use_aria2c,
+                    use_aria2c=aria2c_enabled,
                     is_hls=is_hls_job,
                     has_clip=has_clip,
+                    local_mode=self.settings.local_mode,
+                    target_url=target_item_url,
                 )
                 opts = {
                     **build_base_ydl_opts(
@@ -1026,7 +1170,7 @@ class JobManager:
                     **shared_ydl_opts,
                     **speed_opts,
                 }
-                with temporary_cookies_file(cookies_txt) as cookie_path:
+                with temporary_cookies_file(cookies_txt, target_url=target_item_url) as cookie_path:
                     if cookie_path is not None:
                         opts["cookiefile"] = str(cookie_path)
                     with yt_dlp.YoutubeDL(opts) as ydl:
@@ -1034,14 +1178,19 @@ class JobManager:
 
             try:
                 try:
-                    info = _run_download(fallback_clients=False, use_aria2c=True)
+                    info = _run_download(
+                        fallback_clients=False,
+                        use_aria2c=self.settings.effective_aria2c_enabled,
+                    )
                 except _CancellationHookError:
                     raise
                 except yt_dlp.utils.DownloadError as first_exc:
                     speed_probe = build_speed_ydl_opts(
-                        use_aria2c=True,
+                        use_aria2c=self.settings.effective_aria2c_enabled,
                         is_hls=is_hls_job,
                         has_clip=has_clip,
+                        local_mode=self.settings.local_mode,
+                        target_url=target_item_url,
                     )
                     err_lower = str(first_exc or "").lower()
                     aria2_failed = (
@@ -1080,7 +1229,11 @@ class JobManager:
             except _CancellationHookError as exc:
                 raise JobCancelledError() from exc
             except yt_dlp.utils.DownloadError as exc:
-                classified = classify_media_error(exc, context="download")
+                classified = classify_media_error(
+                    exc,
+                    context="download",
+                    local_mode=self.settings.local_mode,
+                )
                 raise ClassifiedJobError(classified) from exc
 
             if cancel_event.is_set():
@@ -1171,7 +1324,11 @@ class JobManager:
                             "default=noprint_wrappers=1:nokey=1",
                             str(source_file),
                         ],
+                        stdin=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
                         text=True,
+                        encoding="utf-8",
+                        errors="replace",
                         timeout=5,
                     ).strip()
                     if dur_out and float(dur_out) <= expected_len + 8.0:
@@ -1205,7 +1362,11 @@ class JobManager:
                 cover_bytes = None
                 cover_mime = "image/jpeg"
                 if req.embed_thumbnail:
-                    cover_bytes, cover_mime = _fetch_thumbnail_sync(info.get("thumbnail"))
+                    cover_bytes, cover_mime = _fetch_thumbnail_sync(
+                        info.get("thumbnail"),
+                        proxy=self.settings.pick_upstream_proxy(),
+                        referer=_origin_referer(target_item_url),
+                    )
                 try:
                     embedded_tags = embed_media_metadata(dest_file, meta_dict, cover_bytes, cover_mime)
                 except Exception:
@@ -1229,27 +1390,32 @@ class JobManager:
             job.percent = round(((item_pos + 1) / total_items) * 95.0, 1)
             self._emit_from_thread(job)
 
-        # Packaging ZIP archive (always available for multi-file or structured folders)
-        job.status = JobStage.PACKAGING
-        job.stage_label = "Merging streams"
-        job.percent = max(job.percent, 97.0)
-        self._append_log(job, "Packaging organized output bundle.")
-        self._emit_from_thread(job)
+        # Packaging ZIP archive: eager in cloud mode or multi-file jobs; lazy on-demand for single-file local jobs
+        if not self.settings.local_mode or len(outputs) > 1:
+            job.status = JobStage.PACKAGING
+            job.stage_label = "Merging streams"
+            job.percent = max(job.percent, 97.0)
+            self._append_log(job, "Packaging organized output bundle.")
+            self._emit_from_thread(job)
 
-        zip_path = job_dir / "bundle.zip"
-        with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-            for out in outputs:
-                file_path = safe_resolve_under(output_dir, out.relative_path)
-                zf.write(file_path, arcname=out.relative_path)
+            zip_path = job_dir / "bundle.zip"
+            with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                for out in outputs:
+                    file_path = safe_resolve_under(output_dir, out.relative_path)
+                    zf.write(file_path, arcname=out.relative_path)
 
-        job.zip_ready = True
-        job.zip_size_bytes = zip_path.stat().st_size
+            job.zip_ready = True
+            job.zip_size_bytes = zip_path.stat().st_size
+        else:
+            job.zip_ready = False
+            job.zip_size_bytes = None
+
         job.percent = 100.0
         job.speed_bps = None
         job.eta_seconds = 0
         job.status = JobStage.COMPLETED
         job.stage_label = "Ready"
-        job.expires_at = _utc_now() + timedelta(seconds=max(self.settings.job_ttl_seconds, 180))
+        job.expires_at = _utc_now() + timedelta(seconds=max(self.settings.effective_job_ttl_seconds, 180))
         self._append_log(job, f"Completed {len(outputs)} file(s). Ready to save.")
 
         # Clean up staging temp files to keep disk lean

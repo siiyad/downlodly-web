@@ -35,6 +35,7 @@ from app.security import (
 from app.ytdlp_helpers import (
     SanitizedYtdlpLogger,
     build_base_ydl_opts,
+    resolve_binary,
     should_retry_with_fallback_clients,
 )
 
@@ -463,7 +464,7 @@ def _probe_direct_via_ffprobe(
         _check_hls_manifest_drm(url, settings, proxy=selected_proxy)
 
     cmd = [
-        "ffprobe",
+        resolve_binary("ffprobe"),
         "-v",
         "error",
         "-rw_timeout",
@@ -482,8 +483,11 @@ def _probe_direct_via_ffprobe(
     try:
         proc = subprocess.run(
             cmd,
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=25,
             env=env,
         )
@@ -1135,7 +1139,7 @@ def _sync_probe(
             ),
             **shared_ydl_opts,
         }
-        with temporary_cookies_file(cookies_txt) as cookie_path:
+        with temporary_cookies_file(cookies_txt, target_url=probe_url) as cookie_path:
             if cookie_path is not None:
                 opts["cookiefile"] = str(cookie_path)
             with yt_dlp.YoutubeDL(opts) as ydl:
@@ -1155,11 +1159,15 @@ def _sync_probe(
             )
             info = _run_extract(fallback_clients=True)
     except yt_dlp.utils.DownloadError as exc:
-        classified = classify_media_error(exc, context="inspect")
+        classified = classify_media_error(exc, context="inspect", local_mode=settings.local_mode)
         if classified.code == "UPSTREAM_TIMEOUT" and active_logger.saw_cloud_block:
-            classified = classify_media_error("failed to extract any player response", context="inspect")
+            classified = classify_media_error(
+                "failed to extract any player response",
+                context="inspect",
+                local_mode=settings.local_mode,
+            )
         elif active_logger.saw_explicit_block and classified.code != "CLOUD_HOST_RESTRICTED":
-            classified = classify_media_error("http error 403", context="inspect")
+            classified = classify_media_error("http error 403", context="inspect", local_mode=settings.local_mode)
         raise ProbeError.from_classified(classified) from exc
     except ValueError as exc:
         raise ProbeError(
@@ -1283,5 +1291,5 @@ async def probe_media_url(
             else "timed out"
         )
         raise ProbeError.from_classified(
-            classify_media_error(raw_reason, context="inspect")
+            classify_media_error(raw_reason, context="inspect", local_mode=settings.local_mode)
         ) from exc
