@@ -24,11 +24,11 @@ jobs:
           - label: macos-arm64
             platform: macos-latest
             target: aarch64-apple-darwin
-            bundles: dmg
+            bundles: app,dmg
           - label: macos-x64
             platform: macos-latest
             target: x86_64-apple-darwin
-            bundles: dmg
+            bundles: app,dmg
           - label: linux-x64
             platform: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
@@ -204,6 +204,7 @@ jobs:
         shell: bash
         env:
           MATRIX_LABEL: ${{ matrix.label }}
+          UPDATER_ENABLED: ${{ steps.updater-sign.outputs.enabled }}
         run: |
           mkdir -p "artifacts/${MATRIX_LABEL}"
           BUNDLE_DIR="desktop/src-tauri/target/${{ matrix.target }}/release/bundle"
@@ -229,6 +230,16 @@ jobs:
                 mv -f "${archive}.sig" "artifacts/${MATRIX_LABEL}/${NEW_NAME}.sig"
               fi
             done
+
+            if [ "${UPDATER_ENABLED}" = "true" ]; then
+              mapfile -t archives < <(find "artifacts/${MATRIX_LABEL}" -maxdepth 1 -type f -name "*.app.tar.gz" -print)
+              mapfile -t signatures < <(find "artifacts/${MATRIX_LABEL}" -maxdepth 1 -type f -name "*.app.tar.gz.sig" -print)
+              if [ "${#archives[@]}" -ne 1 ] || [ "${#signatures[@]}" -ne 1 ]; then
+                echo "Expected exactly one signed macOS updater archive, found ${#archives[@]} archives and ${#signatures[@]} signatures:"
+                find "artifacts/${MATRIX_LABEL}" -maxdepth 1 -type f -print
+                exit 1
+              fi
+            fi
           fi
 
           ls -la "artifacts/${MATRIX_LABEL}"
