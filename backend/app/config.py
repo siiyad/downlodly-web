@@ -75,6 +75,7 @@ class Settings(BaseSettings):
     playlist_sleep_min_seconds: float | None = None
     playlist_sleep_max_seconds: float | None = None
     force_ipv4: bool = True
+    cookies_from_browser: str | None = None
     save_dir: Path | None = None
     ui_dir: Path | None = None
 
@@ -166,6 +167,11 @@ class Settings(BaseSettings):
     @property
     def clean_pairing_token(self) -> str | None:
         val = (self.pairing_token or "").strip()
+        return val or None
+
+    @property
+    def clean_cookies_from_browser(self) -> str | None:
+        val = (self.cookies_from_browser or "").strip().lower()
         return val or None
 
     @property

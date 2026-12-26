@@ -1173,6 +1173,8 @@ class JobManager:
                 with temporary_cookies_file(cookies_txt, target_url=target_item_url) as cookie_path:
                     if cookie_path is not None:
                         opts["cookiefile"] = str(cookie_path)
+                    elif self.settings.clean_cookies_from_browser:
+                        opts["cookiesfrombrowser"] = (self.settings.clean_cookies_from_browser,)
                     with yt_dlp.YoutubeDL(opts) as ydl:
                         return ydl.extract_info(target_item_url, download=True)
 

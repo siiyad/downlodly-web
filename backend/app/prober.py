@@ -1142,6 +1142,8 @@ def _sync_probe(
         with temporary_cookies_file(cookies_txt, target_url=probe_url) as cookie_path:
             if cookie_path is not None:
                 opts["cookiefile"] = str(cookie_path)
+            elif settings.clean_cookies_from_browser:
+                opts["cookiesfrombrowser"] = (settings.clean_cookies_from_browser,)
             with yt_dlp.YoutubeDL(opts) as ydl:
                 return ydl.extract_info(probe_url, download=False)
 
