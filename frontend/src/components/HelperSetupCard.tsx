@@ -11,15 +11,22 @@ import {
   Upload,
   X,
 } from "lucide-react";
-import { useState, type FormEvent } from "react";
+import { useId, useState, type FormEvent } from "react";
+import {
+  DesktopDownloadNote,
+  DesktopOtherVersionsList,
+  OtherVersionsToggle,
+  useDesktopPlatform,
+} from "@/components/DesktopDownloadControls";
 import {
   DESKTOP_DEEP_LINK_URL,
-  DESKTOP_RELEASES_URL,
+  getDesktopDownloadOption,
   getHelperPairCommand,
   getHelperServeUiCommand,
   getHelperStartCommand,
   parseManualPairingInput,
   saveHelperPairing,
+  type DesktopDownloadOption,
 } from "@/lib/helper-config";
 import type { HelperConnectionState, HelperSetupReason } from "@/lib/types";
 
@@ -117,10 +124,15 @@ export function HelperSetupCard({
   onSwitchToLocalFile,
   onDismiss,
 }: HelperSetupCardProps) {
+  const platform = useDesktopPlatform();
+  const primaryOption = getDesktopDownloadOption(platform);
+  const [otherOpen, setOtherOpen] = useState<boolean>(() => !primaryOption);
+  const [downloadNote, setDownloadNote] = useState<string | null>(null);
   const [setupOpen, setSetupOpen] = useState(false);
   const [manualOpen, setManualOpen] = useState(false);
   const [manualInput, setManualInput] = useState("");
   const [manualError, setManualError] = useState<string | null>(null);
+  const versionsId = useId();
 
   if (connection.status === "connected") {
     return null;
@@ -154,6 +166,10 @@ export function HelperSetupCard({
     setManualInput("");
     setManualOpen(false);
     onPaired();
+  }
+
+  function handleDownloadClick(option: DesktopDownloadOption) {
+    setDownloadNote(option.postClickNote);
   }
 
   return (
@@ -191,15 +207,28 @@ export function HelperSetupCard({
       </div>
 
       <div className="flex flex-wrap items-center gap-2.5 pt-0.5">
-        <a
-          href={DESKTOP_RELEASES_URL}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="inline-flex items-center justify-center gap-1.5 min-h-[36px] px-4 rounded-lg bg-[#2563eb] hover:bg-[#1d4ed8] text-white text-xs font-semibold transition-colors duration-150 no-underline"
-        >
-          <Download size={14} aria-hidden="true" />
-          <span>Download Desktop App</span>
-        </a>
+        {primaryOption ? (
+          <a
+            href={primaryOption.url}
+            download={primaryOption.filename}
+            onClick={() => handleDownloadClick(primaryOption)}
+            className="inline-flex items-center justify-center gap-1.5 min-h-[36px] px-4 rounded-lg bg-[#2563eb] hover:bg-[#1d4ed8] text-white text-xs font-semibold transition-colors duration-150 no-underline"
+          >
+            <Download size={14} aria-hidden="true" />
+            <span>{primaryOption.label}</span>
+          </a>
+        ) : (
+          <button
+            type="button"
+            aria-expanded={otherOpen}
+            aria-controls={versionsId}
+            onClick={() => setOtherOpen((prev) => !prev)}
+            className="inline-flex items-center justify-center gap-1.5 min-h-[36px] px-4 rounded-lg bg-[#2563eb] hover:bg-[#1d4ed8] text-white text-xs font-semibold transition-colors duration-150 cursor-pointer"
+          >
+            <Download size={14} aria-hidden="true" />
+            <span>Download Desktop App</span>
+          </button>
+        )}
 
         <a
           href={DESKTOP_DEEP_LINK_URL}
@@ -224,7 +253,15 @@ export function HelperSetupCard({
         </button>
       </div>
 
+      {downloadNote ? <DesktopDownloadNote message={downloadNote} /> : null}
+
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2 pt-2 border-t border-[#e2e8f0]">
+        <OtherVersionsToggle
+          open={otherOpen}
+          controlsId={versionsId}
+          onToggle={() => setOtherOpen((prev) => !prev)}
+        />
+
         <button
           type="button"
           aria-expanded={setupOpen}
@@ -250,6 +287,14 @@ export function HelperSetupCard({
           <span>Use Local File</span>
         </button>
       </div>
+
+      {otherOpen ? (
+        <DesktopOtherVersionsList
+          id={versionsId}
+          detectedPlatform={platform}
+          onSelectDownload={handleDownloadClick}
+        />
+      ) : null}
 
       {setupOpen ? (
         <div className="dl-reveal rounded-xl border border-[#e2e8f0] bg-[#f8fafc] p-3.5 space-y-3">

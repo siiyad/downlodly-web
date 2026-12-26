@@ -1,11 +1,17 @@
 "use client";
 
 import { ArrowUpRight, Download, X } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
+import {
+  DesktopDownloadNote,
+  DesktopOtherVersionsList,
+  OtherVersionsToggle,
+  useDesktopPlatform,
+} from "@/components/DesktopDownloadControls";
 import {
   DESKTOP_DEEP_LINK_URL,
-  DESKTOP_RELEASES_URL,
-  getDesktopDownloadLabel,
+  getDesktopDownloadOption,
+  type DesktopDownloadOption,
 } from "@/lib/helper-config";
 
 interface DesktopAppPromoModalProps {
@@ -13,25 +19,30 @@ interface DesktopAppPromoModalProps {
   onDismiss: () => void;
 }
 
-export function DesktopAppPromoModal({
-  isOpen,
-  onDismiss,
-}: DesktopAppPromoModalProps) {
-  const [downloadLabel] = useState<string>(() => getDesktopDownloadLabel());
+function DesktopAppPromoDialog({ onDismiss }: { onDismiss: () => void }) {
+  const platform = useDesktopPlatform();
+  const primaryOption = getDesktopDownloadOption(platform);
+  const [otherOpen, setOtherOpen] = useState<boolean>(() => !primaryOption);
+  const [downloadNote, setDownloadNote] = useState<string | null>(null);
+  const versionsId = useId();
+
   const dialogRef = useRef<HTMLDivElement>(null);
-  const primaryRef = useRef<HTMLAnchorElement>(null);
+  const primaryLinkRef = useRef<HTMLAnchorElement>(null);
+  const primaryButtonRef = useRef<HTMLButtonElement>(null);
   const restoreFocusRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
-    if (!isOpen) return;
-
     restoreFocusRef.current =
       document.activeElement instanceof HTMLElement
         ? document.activeElement
         : null;
 
     const focusTimer = window.setTimeout(() => {
-      primaryRef.current?.focus();
+      if (primaryLinkRef.current) {
+        primaryLinkRef.current.focus();
+      } else {
+        primaryButtonRef.current?.focus();
+      }
     }, 0);
 
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -66,10 +77,10 @@ export function DesktopAppPromoModal({
       restoreFocusRef.current?.focus();
       restoreFocusRef.current = null;
     };
-  }, [isOpen, onDismiss]);
+  }, [onDismiss]);
 
-  if (!isOpen) {
-    return null;
+  function handleDownloadClick(option: DesktopDownloadOption) {
+    setDownloadNote(option.postClickNote);
   }
 
   return (
@@ -144,18 +155,51 @@ export function DesktopAppPromoModal({
         </div>
 
         <div className="space-y-2.5">
-          <a
-            ref={primaryRef}
-            href={DESKTOP_RELEASES_URL}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="w-full inline-flex items-center justify-center gap-2 min-h-[42px] px-4 rounded-xl bg-[#2563eb] hover:bg-[#1d4ed8] text-white text-sm font-semibold transition-colors duration-150 no-underline"
-          >
-            <Download size={16} aria-hidden="true" />
-            <span>{downloadLabel}</span>
-          </a>
+          {primaryOption ? (
+            <a
+              ref={primaryLinkRef}
+              href={primaryOption.url}
+              download={primaryOption.filename}
+              onClick={() => handleDownloadClick(primaryOption)}
+              className="w-full inline-flex items-center justify-center gap-2 min-h-[42px] px-4 rounded-xl bg-[#2563eb] hover:bg-[#1d4ed8] text-white text-sm font-semibold transition-colors duration-150 no-underline"
+            >
+              <Download size={16} aria-hidden="true" />
+              <span>{primaryOption.label}</span>
+            </a>
+          ) : (
+            <button
+              ref={primaryButtonRef}
+              type="button"
+              aria-expanded={otherOpen}
+              aria-controls={versionsId}
+              onClick={() => setOtherOpen((prev) => !prev)}
+              className="w-full inline-flex items-center justify-center gap-2 min-h-[42px] px-4 rounded-xl bg-[#2563eb] hover:bg-[#1d4ed8] text-white text-sm font-semibold transition-colors duration-150 cursor-pointer"
+            >
+              <Download size={16} aria-hidden="true" />
+              <span>Download Desktop App</span>
+            </button>
+          )}
 
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+          {downloadNote ? <DesktopDownloadNote message={downloadNote} /> : null}
+
+          <div className="flex justify-center pt-0.5">
+            <OtherVersionsToggle
+              open={otherOpen}
+              controlsId={versionsId}
+              onToggle={() => setOtherOpen((prev) => !prev)}
+            />
+          </div>
+
+          {otherOpen ? (
+            <DesktopOtherVersionsList
+              id={versionsId}
+              detectedPlatform={platform}
+              onSelectDownload={handleDownloadClick}
+              layout="grid"
+            />
+          ) : null}
+
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5">
             <a
               href={DESKTOP_DEEP_LINK_URL}
               className="inline-flex items-center gap-1 text-xs font-medium text-[#2563eb] hover:text-[#1d4ed8] hover:underline"
@@ -176,4 +220,15 @@ export function DesktopAppPromoModal({
       </div>
     </div>
   );
+}
+
+export function DesktopAppPromoModal({
+  isOpen,
+  onDismiss,
+}: DesktopAppPromoModalProps) {
+  if (!isOpen) {
+    return null;
+  }
+
+  return <DesktopAppPromoDialog onDismiss={onDismiss} />;
 }

@@ -14,24 +14,182 @@ export const MAX_COOKIES_TXT_BYTES = 524288;
 
 export const DESKTOP_RELEASES_URL =
   "https://github.com/siiyad/downlodly-web/releases/latest";
+export const DESKTOP_DOWNLOAD_BASE_URL =
+  "https://github.com/siiyad/downlodly-web/releases/latest/download";
 export const DESKTOP_DEEP_LINK_URL = "downlodly://start";
 export const DESKTOP_PROMO_DISMISSED_KEY = "downlodly.desktopPromoDismissedAt";
 export const DESKTOP_PROMO_COOLDOWN_MS = 30 * 24 * 60 * 60 * 1000;
 
 export type DesktopOS = "windows" | "macos" | "linux" | "unknown";
+export type DesktopPlatformId =
+  | "windows-x64"
+  | "macos-arm64"
+  | "macos-x64"
+  | "linux-x64";
+
+export interface DesktopDownloadOption {
+  id: DesktopPlatformId;
+  os: Exclude<DesktopOS, "unknown">;
+  label: string;
+  shortLabel: string;
+  filename: string;
+  url: string;
+  postClickNote: string;
+}
+
+// Keep exact `desktop-v1.0.0` asset names until `desktop-v1.0.1` publishes the
+// stable unversioned copies configured in `.github/workflows/release-desktop.yml`
+// (`Downlodly-Windows-x64-Setup.exe`, `Downlodly-macOS-Apple-Silicon.dmg`,
+// `Downlodly-macOS-Intel.dmg`, `Downlodly-Linux-x64.AppImage`).
+export const DESKTOP_DOWNLOAD_OPTIONS: readonly DesktopDownloadOption[] = [
+  {
+    id: "windows-x64",
+    os: "windows",
+    label: "Download for Windows",
+    shortLabel: "Windows",
+    filename: "Downlodly_1.0.0_x64-setup.exe",
+    url: `${DESKTOP_DOWNLOAD_BASE_URL}/Downlodly_1.0.0_x64-setup.exe`,
+    postClickNote:
+      "Opening Downlodly... If Windows asks, click More info → Run anyway.",
+  },
+  {
+    id: "macos-arm64",
+    os: "macos",
+    label: "Download for macOS",
+    shortLabel: "Mac (Apple Silicon)",
+    filename: "Downlodly_1.0.0_aarch64.dmg",
+    url: `${DESKTOP_DOWNLOAD_BASE_URL}/Downlodly_1.0.0_aarch64.dmg`,
+    postClickNote:
+      "Opening Downlodly... Open the downloaded file and drag Downlodly into Applications.",
+  },
+  {
+    id: "macos-x64",
+    os: "macos",
+    label: "Download for macOS",
+    shortLabel: "Mac (Intel)",
+    filename: "Downlodly_1.0.0_x64.dmg",
+    url: `${DESKTOP_DOWNLOAD_BASE_URL}/Downlodly_1.0.0_x64.dmg`,
+    postClickNote:
+      "Opening Downlodly... Open the downloaded file and drag Downlodly into Applications.",
+  },
+  {
+    id: "linux-x64",
+    os: "linux",
+    label: "Download for Linux",
+    shortLabel: "Linux",
+    filename: "Downlodly_1.0.0_amd64.AppImage",
+    url: `${DESKTOP_DOWNLOAD_BASE_URL}/Downlodly_1.0.0_amd64.AppImage`,
+    postClickNote:
+      "Opening Downlodly... Allow executing the AppImage as a program to launch it.",
+  },
+] as const;
+
+type NavigatorWithUAData = Navigator & {
+  userAgentData?: {
+    platform?: string;
+    architecture?: string;
+    getHighEntropyValues?: (
+      hints: string[],
+    ) => Promise<{ architecture?: string; platform?: string }>;
+  };
+};
 
 export function detectDesktopOS(): DesktopOS {
   if (typeof navigator === "undefined") return "unknown";
-  const uaData = (
-    navigator as Navigator & { userAgentData?: { platform?: string } }
-  ).userAgentData;
+  const uaData = (navigator as NavigatorWithUAData).userAgentData;
   const source = `${uaData?.platform ?? ""} ${navigator.platform ?? ""} ${
     navigator.userAgent ?? ""
   }`.toLowerCase();
+  const isIos =
+    source.includes("iphone") ||
+    source.includes("ipad") ||
+    source.includes("ipod") ||
+    (source.includes("mac") && navigator.maxTouchPoints > 1);
+  if (isIos) return "unknown";
   if (source.includes("win")) return "windows";
   if (source.includes("mac") || source.includes("darwin")) return "macos";
   if (source.includes("linux") && !source.includes("android")) return "linux";
   return "unknown";
+}
+
+function detectMacArchFromWebGL(): "arm64" | "x64" | null {
+  if (typeof document === "undefined") return null;
+  try {
+    const canvas = document.createElement("canvas");
+    const gl =
+      canvas.getContext("webgl2") ||
+      canvas.getContext("webgl") ||
+      canvas.getContext("experimental-webgl");
+    if (
+      !gl ||
+      typeof (gl as WebGLRenderingContext).getParameter !== "function"
+    ) {
+      return null;
+    }
+    const webgl = gl as WebGLRenderingContext;
+    const ext = webgl.getExtension("WEBGL_debug_renderer_info");
+    const renderer = String(
+      ext
+        ? webgl.getParameter(ext.UNMASKED_RENDERER_WEBGL)
+        : webgl.getParameter(webgl.RENDERER),
+    ).toLowerCase();
+    webgl.getExtension("WEBGL_lose_context")?.loseContext();
+    if (!renderer) return null;
+    if (/apple\s+m\d|apple\s+gpu/.test(renderer)) return "arm64";
+    if (/intel|radeon|amd|nvidia/.test(renderer)) return "x64";
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function detectDesktopPlatform(): DesktopPlatformId | null {
+  const os = detectDesktopOS();
+  if (os === "windows") return "windows-x64";
+  if (os === "linux") return "linux-x64";
+  if (os !== "macos") return null;
+
+  if (typeof navigator !== "undefined") {
+    const uaDataArch = (
+      (navigator as NavigatorWithUAData).userAgentData?.architecture ?? ""
+    ).toLowerCase();
+    if (uaDataArch.startsWith("arm")) return "macos-arm64";
+    if (uaDataArch.startsWith("x86")) return "macos-x64";
+  }
+
+  // Safari and Chrome freeze "Intel Mac OS X" in userAgent on Apple Silicon Macs,
+  // so use WebGL renderer info synchronously when available.
+  const webglArch = detectMacArchFromWebGL();
+  if (webglArch === "x64") return "macos-x64";
+  return "macos-arm64";
+}
+
+export async function refineDesktopPlatform(): Promise<DesktopPlatformId | null> {
+  const initial = detectDesktopPlatform();
+  if (initial !== "macos-arm64" && initial !== "macos-x64") {
+    return initial;
+  }
+  if (typeof navigator === "undefined") return initial;
+  const uaData = (navigator as NavigatorWithUAData).userAgentData;
+  if (!uaData?.getHighEntropyValues) return initial;
+  try {
+    const values = await uaData.getHighEntropyValues(["architecture"]);
+    const arch = (values.architecture ?? "").toLowerCase();
+    if (arch.startsWith("arm")) return "macos-arm64";
+    if (arch.startsWith("x86")) return "macos-x64";
+  } catch {
+    // Ignore unsupported or denied high-entropy hints
+  }
+  return initial;
+}
+
+export function getDesktopDownloadOption(
+  platform: DesktopPlatformId | null,
+): DesktopDownloadOption | null {
+  if (!platform) return null;
+  return (
+    DESKTOP_DOWNLOAD_OPTIONS.find((option) => option.id === platform) ?? null
+  );
 }
 
 export function getDesktopDownloadLabel(os: DesktopOS = detectDesktopOS()): string {

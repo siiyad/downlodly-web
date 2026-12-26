@@ -200,6 +200,34 @@ jobs:
           merge-multiple: true
           path: release-assets/
 
+      - name: Attach stable unversioned installer copies
+        shell: bash
+        working-directory: release-assets
+        run: |
+          set -euo pipefail
+          copy_stable() {
+            local pattern="$1"
+            local dest="$2"
+            local matches=()
+            while IFS= read -r -d '' file; do
+              matches+=("$file")
+            done < <(find . -maxdepth 1 -type f -name "$pattern" -print0)
+            if [ "${#matches[@]}" -ne 1 ]; then
+              echo "Expected exactly 1 file matching '${pattern}', found ${#matches[@]}:"
+              printf '  %s\n' "${matches[@]}"
+              exit 1
+            fi
+            cp -f "${matches[0]}" "$dest"
+            echo "Copied ${matches[0]#./} -> ${dest}"
+          }
+
+          copy_stable "Downlodly_*_x64-setup.exe" "Downlodly-Windows-x64-Setup.exe"
+          copy_stable "Downlodly_*_aarch64.dmg" "Downlodly-macOS-Apple-Silicon.dmg"
+          copy_stable "Downlodly_*_x64.dmg" "Downlodly-macOS-Intel.dmg"
+          copy_stable "Downlodly_*_amd64.AppImage" "Downlodly-Linux-x64.AppImage"
+          copy_stable "Downlodly_*_amd64.deb" "Downlodly-Linux-x64.deb"
+          ls -lh
+
       - name: Generate SHA256SUMS.txt
         working-directory: release-assets
         run: |
