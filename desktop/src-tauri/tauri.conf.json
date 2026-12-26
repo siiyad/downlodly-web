@@ -32,7 +32,7 @@
       }
     },
     "updater": {
-      "pubkey": "REPLACE_WITH_TAURI_SIGNING_PUBLIC_KEY",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEZCNzNDNUQwN0E2M0U2NTcKUldSWDVtTjYwTVZ6KzJteWt2c2VreG9McnFUbWZ6VzJjbFpvRjhSSVZncGIrZDdhcjB6cHllRHkK",
       "endpoints": [
         "https://github.com/siiyad/downlodly-web/releases/latest/download/latest.json"
       ]
