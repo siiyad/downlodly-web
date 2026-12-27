@@ -1,0 +1,182 @@
+name: Build and collect macOS Tauri bundles
+description: Builds signed arm64 and x64 macOS installers and updater archives on a single macOS runner.
+
+inputs:
+  tauri_signing_private_key:
+    description: Tauri Ed25519 updater private key (optional).
+    required: false
+    default: ""
+  tauri_signing_private_key_password:
+    description: Tauri Ed25519 updater private key password (optional).
+    required: false
+    default: ""
+  apple_certificate:
+    required: false
+    default: ""
+  apple_certificate_password:
+    required: false
+    default: ""
+  apple_signing_identity:
+    required: false
+    default: ""
+  apple_id:
+    required: false
+    default: ""
+  apple_password:
+    required: false
+    default: ""
+  apple_team_id:
+    required: false
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - name: Set up Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: "22"
+
+    - name: Download shared Tauri resources
+      uses: actions/download-artifact@v4
+      with:
+        name: shared-tauri-resources
+        path: desktop/src-tauri/resources
+
+    - name: Install Rust toolchain
+      uses: dtolnay/rust-toolchain@stable
+      with:
+        targets: aarch64-apple-darwin x86_64-apple-darwin
+
+    - name: Rust build cache
+      uses: swatinem/rust-cache@v2
+      with:
+        workspaces: "./desktop/src-tauri -> target"
+
+    - name: Optional macOS code signing setup
+      shell: bash
+      env:
+        APPLE_CERTIFICATE: ${{ inputs.apple_certificate }}
+        APPLE_CERTIFICATE_PASSWORD: ${{ inputs.apple_certificate_password }}
+        APPLE_SIGNING_IDENTITY: ${{ inputs.apple_signing_identity }}
+        APPLE_ID: ${{ inputs.apple_id }}
+        APPLE_PASSWORD: ${{ inputs.apple_password }}
+        APPLE_TEAM_ID: ${{ inputs.apple_team_id }}
+      run: |
+        if [ -z "${APPLE_CERTIFICATE}" ]; then
+          echo "macOS signing secrets not configured; building unsigned DMG."
+          exit 0
+        fi
+        for var in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
+          val="${!var}"
+          if [ -n "${val}" ]; then
+            echo "${var}=${val}" >> "${GITHUB_ENV}"
+          fi
+        done
+
+    - name: Configure optional Tauri updater signing
+      id: updater-sign
+      shell: bash
+      env:
+        TAURI_SIGNING_PRIVATE_KEY: ${{ inputs.tauri_signing_private_key }}
+      run: |
+        if [ -z "${TAURI_SIGNING_PRIVATE_KEY}" ]; then
+          echo "::warning::TAURI_SIGNING_PRIVATE_KEY secret is not configured. Skipping updater artifact signing and latest.json generation; standard installers will still be published."
+          printf '{"bundle":{"createUpdaterArtifacts":false}}\n' > desktop/src-tauri/tauri.nosign.conf.json
+          echo "enabled=false" >> "${GITHUB_OUTPUT}"
+          exit 0
+        fi
+
+        PUBKEY="$(node -p "const c = require('./desktop/src-tauri/tauri.conf.json'); (c.plugins && c.plugins.updater && c.plugins.updater.pubkey) || ''")"
+        if [ -z "${PUBKEY}" ] || [ "${PUBKEY}" = "REPLACE_WITH_TAURI_SIGNING_PUBLIC_KEY" ]; then
+          echo "::error::TAURI_SIGNING_PRIVATE_KEY is set, but desktop/src-tauri/tauri.conf.json still has a placeholder plugins.updater.pubkey."
+          exit 1
+        fi
+        echo "Updater signing enabled with configured Ed25519 public key."
+        echo "enabled=true" >> "${GITHUB_OUTPUT}"
+
+    - name: Build macOS Tauri installers (arm64 + x64)
+      working-directory: desktop
+      shell: bash
+      env:
+        UPDATER_ENABLED: ${{ steps.updater-sign.outputs.enabled }}
+        TAURI_SIGNING_PRIVATE_KEY: ${{ inputs.tauri_signing_private_key }}
+        TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ inputs.tauri_signing_private_key_password }}
+      run: |
+        set -euo pipefail
+        EXTRA_ARGS=()
+        if [ "${UPDATER_ENABLED}" = "false" ] && [ -f src-tauri/tauri.nosign.conf.json ]; then
+          EXTRA_ARGS+=(--config src-tauri/tauri.nosign.conf.json)
+        fi
+        for TARGET in aarch64-apple-darwin x86_64-apple-darwin; do
+          echo "=== Building target ${TARGET} (bundles: app,dmg) ==="
+          if [ "${#EXTRA_ARGS[@]}" -gt 0 ]; then
+            npx --yes @tauri-apps/cli@2 build --target "${TARGET}" --bundles "app,dmg" "${EXTRA_ARGS[@]}"
+          else
+            npx --yes @tauri-apps/cli@2 build --target "${TARGET}" --bundles "app,dmg"
+          fi
+        done
+
+    - name: Clean temporary signing override
+      if: always()
+      shell: bash
+      run: |
+        rm -f desktop/src-tauri/tauri.nosign.conf.json
+
+    - name: Collect installers for macos
+      shell: bash
+      env:
+        UPDATER_ENABLED: ${{ steps.updater-sign.outputs.enabled }}
+      run: |
+        set -euo pipefail
+        OUT_DIR="artifacts/macos"
+        mkdir -p "${OUT_DIR}"
+        APP_VERSION="$(node -p "require('./desktop/src-tauri/tauri.conf.json').version")"
+
+        for TARGET in aarch64-apple-darwin x86_64-apple-darwin; do
+          STAGE_DIR="artifacts/.staging/${TARGET}"
+          rm -rf "${STAGE_DIR}"
+          mkdir -p "${STAGE_DIR}"
+          BUNDLE_DIR="desktop/src-tauri/target/${TARGET}/release/bundle"
+
+          find "${BUNDLE_DIR}" -maxdepth 3 -type f \( \
+            -name "Downlodly_*.dmg" -o -name "*.app.tar.gz" -o -name "*.sig" \
+          \) -exec cp {} "${STAGE_DIR}/" \;
+
+          ARCH_SUFFIX="aarch64"
+          if [ "${TARGET}" = "x86_64-apple-darwin" ]; then
+            ARCH_SUFFIX="x64"
+          fi
+          for archive in "${STAGE_DIR}"/*.app.tar.gz; do
+            [ -f "${archive}" ] || continue
+            NEW_PATH="${STAGE_DIR}/Downlodly_${APP_VERSION}_${ARCH_SUFFIX}.app.tar.gz"
+            if [ "${archive}" != "${NEW_PATH}" ]; then
+              mv -f "${archive}" "${NEW_PATH}"
+              if [ -f "${archive}.sig" ]; then
+                mv -f "${archive}.sig" "${NEW_PATH}.sig"
+              fi
+            fi
+          done
+
+          if [ "${UPDATER_ENABLED}" = "true" ]; then
+            ARCHIVE_COUNT="$(find "${STAGE_DIR}" -maxdepth 1 -type f -name "*.app.tar.gz" | wc -l | tr -d ' ')"
+            SIG_ARCHIVE_COUNT="$(find "${STAGE_DIR}" -maxdepth 1 -type f -name "*.app.tar.gz.sig" | wc -l | tr -d ' ')"
+            if [ "${ARCHIVE_COUNT}" -ne 1 ] || [ "${SIG_ARCHIVE_COUNT}" -ne 1 ] || [ ! -f "${STAGE_DIR}/Downlodly_${APP_VERSION}_${ARCH_SUFFIX}.app.tar.gz.sig" ]; then
+              echo "::error::Expected exactly one signed macOS updater archive Downlodly_${APP_VERSION}_${ARCH_SUFFIX}.app.tar.gz(.sig), found ${ARCHIVE_COUNT} archives and ${SIG_ARCHIVE_COUNT} signatures."
+              find "${STAGE_DIR}" -maxdepth 1 -type f -print
+              exit 1
+            fi
+          fi
+
+          mv -f "${STAGE_DIR}"/* "${OUT_DIR}/"
+        done
+
+        rm -rf artifacts/.staging
+        ls -la "${OUT_DIR}"
+
+    - name: Upload macOS platform artifacts
+      uses: actions/upload-artifact@v4
+      with:
+        name: desktop-macos
+        path: artifacts/macos/*
+        if-no-files-found: error
