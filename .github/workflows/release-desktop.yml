@@ -5,35 +5,23 @@ on:
     tags:
       - "desktop-v*"
   workflow_dispatch:
+    inputs:
+      macos_runner:
+        description: "GitHub-hosted macOS runner label (switch if a pool hits capacity)"
+        type: choice
+        default: macos-15
+        options:
+          - macos-15
+          - macos-latest
+          - macos-15-intel
 
 permissions:
   contents: write
 
 jobs:
-  build:
-    name: Build (${{ matrix.label }})
-    runs-on: ${{ matrix.platform }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - label: windows-x64
-            platform: windows-latest
-            target: x86_64-pc-windows-msvc
-            bundles: msi,nsis
-          - label: macos-arm64
-            platform: macos-latest
-            target: aarch64-apple-darwin
-            bundles: app,dmg
-          - label: macos-x64
-            platform: macos-latest
-            target: x86_64-apple-darwin
-            bundles: app,dmg
-          - label: linux-x64
-            platform: ubuntu-22.04
-            target: x86_64-unknown-linux-gnu
-            bundles: appimage,deb
-
+  prepare:
+    name: Prepare shared UI and helper wheel
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -51,12 +39,6 @@ jobs:
             exit 1
           fi
           echo "Verified desktop version match: ${ACTUAL}"
-
-      - name: Install Linux system dependencies
-        if: matrix.platform == 'ubuntu-22.04'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf xdg-utils
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -90,10 +72,62 @@ jobs:
           rm -rf desktop/src-tauri/resources/wheels/*
           uv build backend --wheel --out-dir desktop/src-tauri/resources/wheels
 
+      - name: Upload shared Tauri resources
+        uses: actions/upload-artifact@v4
+        with:
+          name: shared-tauri-resources
+          path: desktop/src-tauri/resources
+          include-hidden-files: true
+          if-no-files-found: error
+
+  build:
+    name: Build (${{ matrix.label }})
+    needs: prepare
+    runs-on: ${{ matrix.platform }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: windows-x64
+            platform: windows-latest
+            targets: x86_64-pc-windows-msvc
+            bundles: msi,nsis
+          # Build both macOS architectures on a single runner to halve macOS runner queue demand
+          # and avoid GitHub-hosted arm64 capacity cancellations when requesting two runners at once.
+          - label: macos
+            platform: ${{ inputs.macos_runner || 'macos-15' }}
+            targets: "aarch64-apple-darwin x86_64-apple-darwin"
+            bundles: app,dmg
+          - label: linux-x64
+            platform: ubuntu-22.04
+            targets: x86_64-unknown-linux-gnu
+            bundles: appimage,deb
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux system dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf xdg-utils
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Download shared Tauri resources
+        uses: actions/download-artifact@v4
+        with:
+          name: shared-tauri-resources
+          path: desktop/src-tauri/resources
+
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: ${{ matrix.targets }}
 
       - name: Rust build cache
         uses: swatinem/rust-cache@v2
@@ -101,7 +135,7 @@ jobs:
           workspaces: "./desktop/src-tauri -> target"
 
       - name: Optional Windows code signing setup
-        if: matrix.platform == 'windows-latest'
+        if: runner.os == 'Windows'
         id: win-sign
         shell: pwsh
         env:
@@ -132,7 +166,7 @@ jobs:
           Add-Content -Path $env:GITHUB_OUTPUT -Value "signed=true"
 
       - name: Optional macOS code signing setup
-        if: matrix.platform == 'macos-latest'
+        if: runner.os == 'macOS'
         shell: bash
         env:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
@@ -181,6 +215,8 @@ jobs:
         env:
           WINDOWS_SIGNED: ${{ steps.win-sign.outputs.signed }}
           UPDATER_ENABLED: ${{ steps.updater-sign.outputs.enabled }}
+          MATRIX_TARGETS: ${{ matrix.targets }}
+          MATRIX_BUNDLES: ${{ matrix.bundles }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
@@ -192,11 +228,14 @@ jobs:
           if [ "${UPDATER_ENABLED}" = "false" ] && [ -f src-tauri/tauri.nosign.conf.json ]; then
             EXTRA_ARGS+=(--config src-tauri/tauri.nosign.conf.json)
           fi
-          if [ "${#EXTRA_ARGS[@]}" -gt 0 ]; then
-            npx --yes @tauri-apps/cli@2 build --target "${{ matrix.target }}" --bundles "${{ matrix.bundles }}" "${EXTRA_ARGS[@]}"
-          else
-            npx --yes @tauri-apps/cli@2 build --target "${{ matrix.target }}" --bundles "${{ matrix.bundles }}"
-          fi
+          for TARGET in ${MATRIX_TARGETS}; do
+            echo "=== Building target ${TARGET} (bundles: ${MATRIX_BUNDLES}) ==="
+            if [ "${#EXTRA_ARGS[@]}" -gt 0 ]; then
+              npx --yes @tauri-apps/cli@2 build --target "${TARGET}" --bundles "${MATRIX_BUNDLES}" "${EXTRA_ARGS[@]}"
+            else
+              npx --yes @tauri-apps/cli@2 build --target "${TARGET}" --bundles "${MATRIX_BUNDLES}"
+            fi
+          done
 
       - name: Clean temporary signing override
         if: always()
@@ -209,45 +248,70 @@ jobs:
         shell: bash
         env:
           MATRIX_LABEL: ${{ matrix.label }}
+          MATRIX_TARGETS: ${{ matrix.targets }}
           UPDATER_ENABLED: ${{ steps.updater-sign.outputs.enabled }}
         run: |
-          mkdir -p "artifacts/${MATRIX_LABEL}"
-          BUNDLE_DIR="desktop/src-tauri/target/${{ matrix.target }}/release/bundle"
+          set -euo pipefail
+          OUT_DIR="artifacts/${MATRIX_LABEL}"
+          mkdir -p "${OUT_DIR}"
           APP_VERSION="$(node -p "require('./desktop/src-tauri/tauri.conf.json').version")"
 
-          find "${BUNDLE_DIR}" -maxdepth 3 -type f \( \
-            -name "*.msi" -o -name "*.exe" -o -name "*.dmg" -o -name "*.AppImage" -o -name "*.deb" -o \
-            -name "*.app.tar.gz" -o -name "*.nsis.zip" -o -name "*.msi.zip" -o -name "*.AppImage.tar.gz" -o \
-            -name "*.sig" \
-          \) -exec cp {} "artifacts/${MATRIX_LABEL}/" \;
+          for TARGET in ${MATRIX_TARGETS}; do
+            STAGE_DIR="artifacts/.staging/${TARGET}"
+            rm -rf "${STAGE_DIR}"
+            mkdir -p "${STAGE_DIR}"
+            BUNDLE_DIR="desktop/src-tauri/target/${TARGET}/release/bundle"
 
-          # Disambiguate macOS updater archives so arm64 and x64 do not collide when merged.
-          if [ "${MATRIX_LABEL}" = "macos-arm64" ] || [ "${MATRIX_LABEL}" = "macos-x64" ]; then
-            ARCH_SUFFIX="aarch64"
-            if [ "${MATRIX_LABEL}" = "macos-x64" ]; then
-              ARCH_SUFFIX="x64"
-            fi
-            for archive in "artifacts/${MATRIX_LABEL}"/*.app.tar.gz; do
-              [ -f "${archive}" ] || continue
-              NEW_NAME="Downlodly_${APP_VERSION}_${ARCH_SUFFIX}.app.tar.gz"
-              mv -f "${archive}" "artifacts/${MATRIX_LABEL}/${NEW_NAME}"
-              if [ -f "${archive}.sig" ]; then
-                mv -f "${archive}.sig" "artifacts/${MATRIX_LABEL}/${NEW_NAME}.sig"
+            find "${BUNDLE_DIR}" -maxdepth 3 -type f \( \
+              -name "*.msi" -o -name "*.exe" -o -name "*.dmg" -o -name "*.AppImage" -o -name "*.deb" -o \
+              -name "*.app.tar.gz" -o -name "*.nsis.zip" -o -name "*.msi.zip" -o -name "*.AppImage.tar.gz" -o \
+              -name "*.sig" \
+            \) -exec cp {} "${STAGE_DIR}/" \;
+
+            # Disambiguate macOS updater archives per target before merging into OUT_DIR.
+            if [ "${TARGET}" = "aarch64-apple-darwin" ] || [ "${TARGET}" = "x86_64-apple-darwin" ]; then
+              ARCH_SUFFIX="aarch64"
+              if [ "${TARGET}" = "x86_64-apple-darwin" ]; then
+                ARCH_SUFFIX="x64"
               fi
-            done
+              for archive in "${STAGE_DIR}"/*.app.tar.gz; do
+                [ -f "${archive}" ] || continue
+                NEW_PATH="${STAGE_DIR}/Downlodly_${APP_VERSION}_${ARCH_SUFFIX}.app.tar.gz"
+                if [ "${archive}" != "${NEW_PATH}" ]; then
+                  mv -f "${archive}" "${NEW_PATH}"
+                  if [ -f "${archive}.sig" ]; then
+                    mv -f "${archive}.sig" "${NEW_PATH}.sig"
+                  fi
+                fi
+              done
+            fi
 
             if [ "${UPDATER_ENABLED}" = "true" ]; then
-              mapfile -t archives < <(find "artifacts/${MATRIX_LABEL}" -maxdepth 1 -type f -name "*.app.tar.gz" -print)
-              mapfile -t signatures < <(find "artifacts/${MATRIX_LABEL}" -maxdepth 1 -type f -name "*.app.tar.gz.sig" -print)
-              if [ "${#archives[@]}" -ne 1 ] || [ "${#signatures[@]}" -ne 1 ]; then
-                echo "Expected exactly one signed macOS updater archive, found ${#archives[@]} archives and ${#signatures[@]} signatures:"
-                find "artifacts/${MATRIX_LABEL}" -maxdepth 1 -type f -print
+              SIG_COUNT="$(find "${STAGE_DIR}" -maxdepth 1 -type f -name "*.sig" | wc -l | tr -d ' ')"
+              if [ "${SIG_COUNT}" -eq 0 ]; then
+                echo "::error::Updater signing was enabled, but no .sig artifacts were collected for ${TARGET}."
                 exit 1
               fi
+              if [ "${TARGET}" = "aarch64-apple-darwin" ] || [ "${TARGET}" = "x86_64-apple-darwin" ]; then
+                ARCH_SUFFIX="aarch64"
+                if [ "${TARGET}" = "x86_64-apple-darwin" ]; then
+                  ARCH_SUFFIX="x64"
+                fi
+                ARCHIVE_COUNT="$(find "${STAGE_DIR}" -maxdepth 1 -type f -name "*.app.tar.gz" | wc -l | tr -d ' ')"
+                SIG_ARCHIVE_COUNT="$(find "${STAGE_DIR}" -maxdepth 1 -type f -name "*.app.tar.gz.sig" | wc -l | tr -d ' ')"
+                if [ "${ARCHIVE_COUNT}" -ne 1 ] || [ "${SIG_ARCHIVE_COUNT}" -ne 1 ] || [ ! -f "${STAGE_DIR}/Downlodly_${APP_VERSION}_${ARCH_SUFFIX}.app.tar.gz.sig" ]; then
+                  echo "::error::Expected exactly one signed macOS updater archive Downlodly_${APP_VERSION}_${ARCH_SUFFIX}.app.tar.gz(.sig), found ${ARCHIVE_COUNT} archives and ${SIG_ARCHIVE_COUNT} signatures."
+                  find "${STAGE_DIR}" -maxdepth 1 -type f -print
+                  exit 1
+                fi
+              fi
             fi
-          fi
 
-          ls -la "artifacts/${MATRIX_LABEL}"
+            mv -f "${STAGE_DIR}"/* "${OUT_DIR}/"
+          done
+
+          rm -rf artifacts/.staging
+          ls -la "${OUT_DIR}"
 
       - name: Upload platform artifacts
         uses: actions/upload-artifact@v4
