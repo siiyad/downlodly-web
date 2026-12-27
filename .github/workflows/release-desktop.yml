@@ -230,7 +230,11 @@ jobs:
           fi
           for TARGET in ${MATRIX_TARGETS}; do
             echo "=== Building target ${TARGET} (bundles: ${MATRIX_BUNDLES}) ==="
-            npx --yes @tauri-apps/cli@2 build --target "${TARGET}" --bundles "${MATRIX_BUNDLES}" "${EXTRA_ARGS[@]}"
+            if [ "${#EXTRA_ARGS[@]}" -gt 0 ]; then
+              npx --yes @tauri-apps/cli@2 build --target "${TARGET}" --bundles "${MATRIX_BUNDLES}" "${EXTRA_ARGS[@]}"
+            else
+              npx --yes @tauri-apps/cli@2 build --target "${TARGET}" --bundles "${MATRIX_BUNDLES}"
+            fi
           done
 
       - name: Clean temporary signing override
