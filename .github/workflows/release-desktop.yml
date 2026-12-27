@@ -184,6 +184,7 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
+          set -euo pipefail
           EXTRA_ARGS=()
           if [ "${WINDOWS_SIGNED}" = "true" ] && [ -f src-tauri/tauri.sign.conf.json ]; then
             EXTRA_ARGS+=(--config src-tauri/tauri.sign.conf.json)
@@ -191,7 +192,11 @@ jobs:
           if [ "${UPDATER_ENABLED}" = "false" ] && [ -f src-tauri/tauri.nosign.conf.json ]; then
             EXTRA_ARGS+=(--config src-tauri/tauri.nosign.conf.json)
           fi
-          npx --yes @tauri-apps/cli@2 build --target "${{ matrix.target }}" --bundles "${{ matrix.bundles }}" "${EXTRA_ARGS[@]}"
+          if [ "${#EXTRA_ARGS[@]}" -gt 0 ]; then
+            npx --yes @tauri-apps/cli@2 build --target "${{ matrix.target }}" --bundles "${{ matrix.bundles }}" "${EXTRA_ARGS[@]}"
+          else
+            npx --yes @tauri-apps/cli@2 build --target "${{ matrix.target }}" --bundles "${{ matrix.bundles }}"
+          fi
 
       - name: Clean temporary signing override
         if: always()
