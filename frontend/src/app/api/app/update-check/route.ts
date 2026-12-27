@@ -19,7 +19,7 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
     if (!upstream.ok) {
       return NextResponse.json(
         {
-          current_version: "1.0.4",
+          current_version: "1.0.5",
           latest_version: null,
           update_available: false,
           release_url: "https://github.com/siiyad/downlodly-web/releases/latest",
@@ -37,7 +37,7 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
   } catch {
     return NextResponse.json(
       {
-        current_version: "1.0.4",
+        current_version: "1.0.5",
         latest_version: null,
         update_available: false,
         release_url: "https://github.com/siiyad/downlodly-web/releases/latest",

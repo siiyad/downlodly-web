@@ -214,7 +214,10 @@ impl HelperManager {
         self.set_secret(&token);
 
         let port = DEFAULT_HELPER_PORT;
-        let pair_url = format!("http://{STRICT_BIND_HOST}:{port}/#helper_token={token}&port={port}");
+        let app_ver = env!("CARGO_PKG_VERSION");
+        let pair_url = format!(
+            "http://{STRICT_BIND_HOST}:{port}/?v={app_ver}#helper_token={token}&port={port}"
+        );
 
         // Fast path: check if an already-running compatible helper with our pairing token is up.
         match probe_existing_helper(port, &token) {
@@ -674,7 +677,21 @@ fn probe_existing_helper(port: u16, token: &str) -> ExistingHelper {
         .header("Authorization", format!("Bearer {token}"))
         .send()
     {
-        Ok(r) if r.status().is_success() => ExistingHelper::Compatible,
+        Ok(r) if r.status().is_success() => {
+            let info = r.json::<Value>().unwrap_or(Value::Null);
+            let expected = env!("CARGO_PKG_VERSION");
+            let running = info
+                .get("helper_version")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
+            if !running.is_empty() && running != expected {
+                return ExistingHelper::Conflict(format!(
+                    "An older Downlodly helper (v{running}) is still running on port {port}. Close it from the tray menu and reopen Downlodly."
+                ));
+            }
+            ExistingHelper::Compatible
+        }
         _ => ExistingHelper::Conflict(format!(
             "Another Downlodly helper instance is running on port {port} with a different token. Stop it and click Try again."
         )),
@@ -805,8 +822,8 @@ fn resolve_install_source(wheels_dir: Option<&Path>) -> (String, String, bool) {
         }
     }
     (
-        "downlodly-helper>=1.0.4".to_string(),
-        "pypi:downlodly-helper>=1.0.4".to_string(),
+        "downlodly-helper>=1.0.5".to_string(),
+        "pypi:downlodly-helper>=1.0.5".to_string(),
         false,
     )
 }
@@ -1002,12 +1019,12 @@ mod tests {
     #[test]
     fn wheel_install_args_reinstall_helper_without_forcing_ytdlp_upgrade() {
         let py = Path::new("/venv/bin/python");
-        let wheel_args = helper_install_args(py, "/wheels/downlodly_helper-1.0.4.whl", true);
+        let wheel_args = helper_install_args(py, "/wheels/downlodly_helper-1.0.5.whl", true);
         assert!(wheel_args.contains(&"--reinstall-package".to_string()));
         assert!(wheel_args.contains(&"downlodly-helper".to_string()));
         assert!(!wheel_args.contains(&"--upgrade".to_string()));
 
-        let pypi_args = helper_install_args(py, "downlodly-helper>=1.0.4", false);
+        let pypi_args = helper_install_args(py, "downlodly-helper>=1.0.5", false);
         assert!(pypi_args.contains(&"--upgrade".to_string()));
     }
 }

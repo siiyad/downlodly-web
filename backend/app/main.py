@@ -282,11 +282,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if cfg.ui_dir and not is_api and not is_health:
                 for k, v in _SERVE_UI_SECURITY_HEADERS:
                     response.headers.setdefault(k, v)
-                if path.startswith("/media-engine/"):
-                    response.headers.setdefault(
-                        "Cache-Control",
-                        "public, max-age=31536000, immutable",
-                    )
+                if path.startswith("/media-engine/") or path.startswith("/_next/static/"):
+                    response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+                else:
+                    # Never let WebView2/browsers cache index.html across desktop app updates.
+                    response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+                    response.headers["Pragma"] = "no-cache"
+                    response.headers["Expires"] = "0"
             return response
 
     else:
