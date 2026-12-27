@@ -12,6 +12,8 @@ import type {
   JobRecord,
   ProbeResponse,
   SaveLocalResponse,
+  SpotifyMatchRequest,
+  SpotifyMatchResponse,
   StreamDownloadRequest,
   StructuredErrorDetail,
 } from "./types";
@@ -290,6 +292,24 @@ export function getSingleFileUrl(
 
 export function getThumbnailProxyUrl(thumbUrl: string): string {
   return `${apiBase()}/api/thumbnail?url=${encodeURIComponent(thumbUrl)}`;
+}
+
+export async function searchSpotifyMatches(
+  payload: SpotifyMatchRequest,
+  signal?: AbortSignal,
+): Promise<SpotifyMatchResponse> {
+  const res = await fetch(`${apiBase()}/api/spotify/match`, {
+    method: "POST",
+    headers: buildRequestHeaders({ json: true }),
+    body: JSON.stringify(payload),
+    signal,
+  });
+  if (!res.ok) throw await parseError(res);
+  return (await res.json()) as SpotifyMatchResponse;
+}
+
+export function getSpotifyPreviewProxyUrl(previewUrl: string): string {
+  return `${apiBase()}/api/spotify/preview?url=${encodeURIComponent(previewUrl)}`;
 }
 
 function extractFilenameFromDisposition(

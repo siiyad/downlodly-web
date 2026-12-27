@@ -239,7 +239,7 @@ export function StreamIntake({
                   aria-required="true"
                   aria-invalid={Boolean(activeError)}
                   className="w-full min-w-0 min-h-[42px] bg-transparent border-0 text-[15px] text-[#0f172a] placeholder:text-[#64748b] outline-none focus:outline-none focus-visible:outline-none focus:ring-0 focus-visible:ring-0"
-                  placeholder="Paste a public video, audio, image, or .m3u8 URL..."
+                  placeholder="Paste a YouTube, Spotify, Instagram, image, or .m3u8 URL..."
                   value={url}
                   onChange={(e) => {
                     onChangeUrl(e.target.value);

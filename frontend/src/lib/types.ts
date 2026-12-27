@@ -73,8 +73,70 @@ export interface ImageInfo {
   resize_presets: string[];
 }
 
+export interface SpotifyCandidate {
+  id: string;
+  url: string;
+  title: string;
+  uploader: string;
+  duration_seconds: number | null;
+  thumbnail_url: string | null;
+  score: number;
+  match_label: string;
+  duration_diff_seconds: number | null;
+  reasons: string[];
+}
+
+export interface SpotifyTrackInfo {
+  index: number;
+  id: string;
+  title: string;
+  artist: string;
+  album: string;
+  year: string;
+  duration_seconds: number | null;
+  thumbnail_url: string | null;
+  spotify_url: string;
+  preview_url: string | null;
+  is_explicit: boolean;
+  candidates: SpotifyCandidate[];
+}
+
+export interface SpotifyProbeInfo {
+  kind: "track" | "album" | "playlist" | string;
+  id: string;
+  title: string;
+  subtitle: string;
+  year: string;
+  thumbnail_url: string | null;
+  spotify_url: string;
+  total_tracks: number;
+  tracks: SpotifyTrackInfo[];
+  source_note: string;
+}
+
+export interface SpotifyMatchRequest {
+  title: string;
+  artist: string;
+  duration_seconds?: number | null;
+  custom_query?: string | null;
+  limit?: number;
+}
+
+export interface SpotifyMatchResponse {
+  query: string;
+  candidates: SpotifyCandidate[];
+}
+
 export interface ProbeResponse {
-  source_type: "single" | "hls" | "playlist" | "audio" | "image" | string;
+  source_type:
+    | "single"
+    | "hls"
+    | "playlist"
+    | "audio"
+    | "image"
+    | "spotify_track"
+    | "spotify_collection"
+    | string;
   url: string;
   webpage_url: string;
   direct_url?: string | null;
@@ -88,6 +150,7 @@ export interface ProbeResponse {
   formats: MediaFormatOption[];
   entries: PlaylistEntryItem[];
   suggested_metadata: SuggestedMetadata;
+  spotify_info?: SpotifyProbeInfo | null;
 }
 
 export type StreamDownloadKind = "image" | "direct" | "audio" | "video";
@@ -116,12 +179,18 @@ export interface OrganizationConfig {
   custom_album?: string;
   custom_year?: string;
   custom_genre?: string;
+  custom_thumbnail_url?: string;
 }
 
 export interface BatchItemInput {
   url: string;
   title?: string;
   index: number;
+  artist?: string;
+  album?: string;
+  year?: string;
+  genre?: string;
+  thumbnail_url?: string;
 }
 
 export interface CreateJobRequest {

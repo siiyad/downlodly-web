@@ -1,6 +1,6 @@
 [package]
 name = "downlodly-desktop"
-version = "1.0.2"
+version = "1.0.3"
 description = "Downlodly Desktop — zero-terminal local media downloader shell"
 authors = ["Siyad"]
 license = "MIT"

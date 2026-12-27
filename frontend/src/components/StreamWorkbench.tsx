@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { useMemo, useState, type FormEvent, type KeyboardEvent } from "react";
 import { AuthenticatedThumb } from "@/components/AuthenticatedThumb";
+import { SpotifyWorkbench } from "@/components/SpotifyWorkbench";
 import {
   buildTicketedDownloadUrl,
   buildTicketedFileUrl,
@@ -973,6 +974,22 @@ export function StreamWorkbench({
   // Progressive disclosure: render nothing until a URL is inspected
   if (!probe) {
     return null;
+  }
+
+  // Dedicated metadata-only Spotify -> open non-DRM source matcher workbench
+  if (
+    (probe.source_type === "spotify_track" ||
+      probe.source_type === "spotify_collection") &&
+    probe.spotify_info
+  ) {
+    return (
+      <SpotifyWorkbench
+        spotify={probe.spotify_info}
+        isSubmitting={isSubmitting}
+        submitError={submitError}
+        onStartTransfer={onStartTransfer}
+      />
+    );
   }
 
   const isPlaylist = probe.entries.length > 0;

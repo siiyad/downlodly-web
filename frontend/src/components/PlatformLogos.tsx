@@ -118,6 +118,32 @@ function FacebookIcon() {
   );
 }
 
+function SpotifyIcon() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <circle cx="12" cy="12" r="10.5" fill="#1DB954" />
+      <path
+        d="M7.3 9.75C10.5 8.85 14.2 9.05 17.05 10.65"
+        stroke="#FFFFFF"
+        strokeWidth="1.9"
+        strokeLinecap="round"
+      />
+      <path
+        d="M8.1 12.8C10.75 12.05 13.75 12.22 16.15 13.6"
+        stroke="#FFFFFF"
+        strokeWidth="1.65"
+        strokeLinecap="round"
+      />
+      <path
+        d="M8.9 15.65C11.05 15.05 13.4 15.18 15.3 16.3"
+        stroke="#FFFFFF"
+        strokeWidth="1.45"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
 function AudioIcon() {
   return (
     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
@@ -137,6 +163,7 @@ function AudioIcon() {
 
 const PLATFORMS = [
   { id: "youtube", label: "YouTube", icon: <YouTubeIcon /> },
+  { id: "spotify", label: "Spotify", icon: <SpotifyIcon /> },
   { id: "instagram", label: "Instagram", icon: <InstagramIcon /> },
   { id: "pinterest", label: "Pinterest", icon: <PinterestIcon /> },
   { id: "tiktok", label: "TikTok", icon: <TikTokIcon /> },
@@ -150,7 +177,7 @@ export function PlatformLogoStrip() {
   return (
     <ul
       aria-label="Supported platforms"
-      className="flex flex-wrap items-center justify-center gap-2 max-w-[500px] mx-auto pt-1.5 list-none m-0 p-0"
+      className="flex flex-wrap items-center justify-center gap-2 max-w-[540px] mx-auto pt-1.5 list-none m-0 p-0"
     >
       {PLATFORMS.map((platform) => (
         <li

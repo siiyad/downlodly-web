@@ -32,6 +32,7 @@ from app.security import (
     temporary_cookies_file,
     validate_external_url,
 )
+from app.spotify import SpotifyResolveError, is_spotify_host, probe_spotify_url
 from app.ytdlp_helpers import (
     SanitizedYtdlpLogger,
     build_base_ydl_opts,
@@ -1080,6 +1081,13 @@ def _sync_probe(
     selected_proxy = settings.pick_upstream_proxy()
     probe_url = url
 
+    # 0. Spotify public metadata lookup + open non-DRM audio matching (never touches DRM streams).
+    if is_spotify_host(url):
+        try:
+            return probe_spotify_url(url, settings, proxy=selected_proxy)
+        except SpotifyResolveError as exc:
+            raise ProbeError.from_classified(exc.to_classified()) from exc
+
     # 1. Inspect URL headers safely (resolves redirects with SSRF validation on every hop)
     if not cookies_txt:
         final_url, status, content_type, content_length = _inspect_url_headers(
@@ -1274,6 +1282,11 @@ async def probe_media_url(
         settings.upstream_proxies_list,
         abort_on_explicit_block=True,
     )
+    effective_timeout = (
+        max(settings.probe_timeout_seconds, 32)
+        if is_spotify_host(safe_url)
+        else settings.probe_timeout_seconds
+    )
     try:
         return await asyncio.wait_for(
             asyncio.to_thread(
@@ -1284,7 +1297,7 @@ async def probe_media_url(
                 cookies_txt,
                 ydl_logger,
             ),
-            timeout=settings.probe_timeout_seconds,
+            timeout=effective_timeout,
         )
     except (asyncio.TimeoutError, TimeoutError) as exc:
         raw_reason = (

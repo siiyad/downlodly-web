@@ -46,7 +46,7 @@ class Settings(BaseSettings):
     )
 
     app_name: str = "Downlodly API"
-    app_version: str = "1.0.2"
+    app_version: str = "1.0.3"
     data_dir: Path = _default_data_dir()
     cors_origins: str = os.getenv(
         "ALLOWED_ORIGINS",

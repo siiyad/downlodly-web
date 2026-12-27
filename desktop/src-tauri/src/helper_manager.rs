@@ -782,8 +782,8 @@ fn resolve_install_source(wheels_dir: Option<&Path>) -> (String, String, bool) {
         }
     }
     (
-        "downlodly-helper>=1.0.2".to_string(),
-        "pypi:downlodly-helper>=1.0.2".to_string(),
+        "downlodly-helper>=1.0.3".to_string(),
+        "pypi:downlodly-helper>=1.0.3".to_string(),
         false,
     )
 }
@@ -979,12 +979,12 @@ mod tests {
     #[test]
     fn wheel_install_args_reinstall_helper_without_forcing_ytdlp_upgrade() {
         let py = Path::new("/venv/bin/python");
-        let wheel_args = helper_install_args(py, "/wheels/downlodly_helper-1.0.2.whl", true);
+        let wheel_args = helper_install_args(py, "/wheels/downlodly_helper-1.0.3.whl", true);
         assert!(wheel_args.contains(&"--reinstall-package".to_string()));
         assert!(wheel_args.contains(&"downlodly-helper".to_string()));
         assert!(!wheel_args.contains(&"--upgrade".to_string()));
 
-        let pypi_args = helper_install_args(py, "downlodly-helper>=1.0.2", false);
+        let pypi_args = helper_install_args(py, "downlodly-helper>=1.0.3", false);
         assert!(pypi_args.contains(&"--upgrade".to_string()));
     }
 }

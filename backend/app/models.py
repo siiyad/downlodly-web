@@ -87,8 +87,62 @@ class ImageInfo(BaseModel):
     )
 
 
+class SpotifyCandidate(BaseModel):
+    id: str
+    url: str
+    title: str
+    uploader: str
+    duration_seconds: float | None = None
+    thumbnail_url: str | None = None
+    score: int = Field(ge=0, le=100)
+    match_label: str
+    duration_diff_seconds: float | None = None
+    reasons: list[str] = Field(default_factory=list)
+
+
+class SpotifyTrackInfo(BaseModel):
+    index: int
+    id: str
+    title: str
+    artist: str
+    album: str
+    year: str
+    duration_seconds: float | None = None
+    thumbnail_url: str | None = None
+    spotify_url: str
+    preview_url: str | None = None
+    is_explicit: bool = False
+    candidates: list[SpotifyCandidate] = Field(default_factory=list)
+
+
+class SpotifyProbeInfo(BaseModel):
+    kind: str  # "track" | "album" | "playlist"
+    id: str
+    title: str
+    subtitle: str
+    year: str
+    thumbnail_url: str | None = None
+    spotify_url: str
+    total_tracks: int
+    tracks: list[SpotifyTrackInfo] = Field(default_factory=list)
+    source_note: str
+
+
+class SpotifyMatchRequest(BaseModel):
+    title: str = Field(..., min_length=1, max_length=240)
+    artist: str = Field(default="", max_length=240)
+    duration_seconds: float | None = Field(default=None, ge=0, le=86400)
+    custom_query: str | None = Field(default=None, max_length=240)
+    limit: int = Field(default=5, ge=1, le=8)
+
+
+class SpotifyMatchResponse(BaseModel):
+    query: str
+    candidates: list[SpotifyCandidate] = Field(default_factory=list)
+
+
 class ProbeResponse(BaseModel):
-    source_type: str  # "single" | "hls" | "playlist" | "audio" | "image"
+    source_type: str  # "single" | "hls" | "playlist" | "audio" | "image" | "spotify_track" | "spotify_collection"
     url: str
     webpage_url: str
     direct_url: str | None = None
@@ -103,6 +157,7 @@ class ProbeResponse(BaseModel):
     formats: list[MediaFormatOption] = Field(default_factory=list)
     entries: list[PlaylistEntryItem] = Field(default_factory=list)
     suggested_metadata: SuggestedMetadata
+    spotify_info: SpotifyProbeInfo | None = None
 
 
 class JobMode(str, Enum):
@@ -129,12 +184,18 @@ class OrganizationConfig(BaseModel):
     custom_album: str | None = Field(default=None, max_length=120)
     custom_year: str | None = Field(default=None, max_length=12)
     custom_genre: str | None = Field(default=None, max_length=60)
+    custom_thumbnail_url: str | None = Field(default=None, max_length=2048)
 
 
 class BatchItemInput(BaseModel):
     url: str = Field(..., min_length=4, max_length=2048)
     title: str | None = None
     index: int = 1
+    artist: str | None = Field(default=None, max_length=120)
+    album: str | None = Field(default=None, max_length=120)
+    year: str | None = Field(default=None, max_length=12)
+    genre: str | None = Field(default=None, max_length=60)
+    thumbnail_url: str | None = Field(default=None, max_length=2048)
 
 
 class CreateJobRequest(BaseModel):

@@ -848,11 +848,17 @@ class JobManager:
                 raise ValueError("Provide either 'url' or 'items'.")
             raw_items = [{"url": req.url, "title": req.organization.custom_title, "index": 1}]
 
+        if req.organization.custom_thumbnail_url:
+            validate_external_url(req.organization.custom_thumbnail_url)
+
         validated_items: list[JobItemProgress] = []
         for idx, item in enumerate(raw_items, start=1):
             item_url = item.url if hasattr(item, "url") else item["url"]
             item_title = item.title if hasattr(item, "title") else item.get("title")
             item_idx = item.index if hasattr(item, "index") else item.get("index", idx)
+            item_thumb = getattr(item, "thumbnail_url", None)
+            if item_thumb:
+                validate_external_url(item_thumb)
             safe_url = validate_external_url(item_url)
             validated_items.append(
                 JobItemProgress(
@@ -1444,27 +1450,39 @@ class JobManager:
                 raise RuntimeError("No media file was produced by stream extractor.")
             source_file = max(downloaded_candidates, key=lambda p: p.stat().st_size)
 
-            # Resolve metadata for organization & tagging
+            # Resolve metadata for organization & tagging (per-item overrides win for Spotify matches)
+            item_override = req.items[item_pos] if item_pos < len(req.items) else None
+            override_title = item_override.title.strip() if item_override and item_override.title else ""
+            override_artist = item_override.artist.strip() if item_override and item_override.artist else ""
+            override_album = item_override.album.strip() if item_override and item_override.album else ""
+            override_year = item_override.year.strip() if item_override and item_override.year else ""
+            override_genre = item_override.genre.strip() if item_override and item_override.genre else ""
+            override_thumb = (
+                item_override.thumbnail_url.strip()
+                if item_override and item_override.thumbnail_url
+                else (req.organization.custom_thumbnail_url.strip() if req.organization.custom_thumbnail_url else "")
+            )
+
             resolved_title = (
-                req.organization.custom_title
-                if (total_items == 1 and req.organization.custom_title)
-                else str(info.get("title") or item.title or f"Stream {item.index}")
+                override_title
+                or (req.organization.custom_title if (total_items == 1 and req.organization.custom_title) else "")
+                or str(info.get("title") or item.title or f"Stream {item.index}")
             )
             item.title = resolved_title
             if total_items == 1:
                 job.title = resolved_title
 
             uploader = str(info.get("uploader") or info.get("channel") or info.get("extractor_key") or "Open Stream")
-            artist = req.organization.custom_artist or str(info.get("artist") or uploader)
-            album = req.organization.custom_album or str(info.get("album") or info.get("playlist_title") or "Singles")
+            artist = override_artist or req.organization.custom_artist or str(info.get("artist") or uploader)
+            album = override_album or req.organization.custom_album or str(info.get("album") or info.get("playlist_title") or "Singles")
             upload_date = str(info.get("upload_date") or "")
             default_year = upload_date[:4] if len(upload_date) >= 4 and upload_date[:4].isdigit() else str(_utc_now().year)
-            year = req.organization.custom_year or str(info.get("release_year") or default_year)
-            genre = req.organization.custom_genre or str(info.get("genre") or "Media")
+            year = override_year or req.organization.custom_year or str(info.get("release_year") or default_year)
+            genre = override_genre or req.organization.custom_genre or str(info.get("genre") or "Media")
 
             meta_dict = {
                 "title": resolved_title,
-                "uploader": artist if req.organization.custom_artist else uploader,
+                "uploader": artist if (override_artist or req.organization.custom_artist) else uploader,
                 "artist": artist,
                 "album": album,
                 "index": f"{item.index:02d}",
@@ -1572,10 +1590,12 @@ class JobManager:
                 cover_bytes = None
                 cover_mime = "image/jpeg"
                 if req.embed_thumbnail:
+                    thumb_candidate = override_thumb or info.get("thumbnail")
+                    thumb_referer = None if override_thumb else _origin_referer(target_item_url)
                     cover_bytes, cover_mime = _fetch_thumbnail_sync(
-                        info.get("thumbnail"),
+                        thumb_candidate,
                         proxy=self.settings.pick_upstream_proxy(),
-                        referer=_origin_referer(target_item_url),
+                        referer=thumb_referer,
                     )
                 try:
                     embedded_tags = embed_media_metadata(dest_file, meta_dict, cover_bytes, cover_mime)

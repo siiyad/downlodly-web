@@ -40,10 +40,13 @@ from app.models import (
     ProbeRequest,
     ProbeResponse,
     SaveLocalResponse,
+    SpotifyMatchRequest,
+    SpotifyMatchResponse,
     StreamDownloadRequest,
 )
 from app.prober import ProbeError, probe_media_url
 from app.security import STREAM_CHUNK_BYTES, UnsafePathError, UnsafeURLError, resolve_safe_redirect_async
+from app.spotify import is_spotify_preview_url, search_audio_candidates
 from app.streamer import build_content_disposition, handle_stream_download
 from app.ytdlp_helpers import resolve_binary
 
@@ -415,6 +418,82 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             payload.include_playlist,
             cfg,
             cookies_txt=payload.cookies_txt,
+        )
+
+    @app.post("/api/spotify/match", response_model=SpotifyMatchResponse)
+    async def spotify_match(payload: SpotifyMatchRequest) -> SpotifyMatchResponse:
+        try:
+            return await search_audio_candidates(
+                title=payload.title,
+                artist=payload.artist,
+                duration_seconds=payload.duration_seconds,
+                settings=cfg,
+                custom_query=payload.custom_query,
+                limit=payload.limit,
+            )
+        except (asyncio.TimeoutError, TimeoutError) as exc:
+            raise ProbeError(
+                "UPSTREAM_TIMEOUT",
+                "Audio match search timed out before returning candidates.",
+                status_code=504,
+                title="Search timed out",
+                hint="Try a shorter query or retry in a moment.",
+            ) from exc
+        except Exception as exc:
+            raise ProbeError(
+                "SPOTIFY_MATCH_FAILED",
+                "Could not search open audio sources right now.",
+                status_code=502,
+                title="Match search unavailable",
+                hint="Check your connection or try a custom search query.",
+            ) from exc
+
+    @app.get("/api/spotify/preview")
+    async def spotify_preview(url: str = Query(..., min_length=16, max_length=512)) -> Response:
+        if not is_spotify_preview_url(url):
+            raise HTTPException(status_code=400, detail="Only official Spotify MP3 preview URLs are supported.")
+        async with httpx.AsyncClient(
+            timeout=10.0,
+            follow_redirects=False,
+            proxy=cfg.pick_upstream_proxy(),
+            http2=True,
+            limits=httpx.Limits(max_connections=20, max_keepalive_connections=10),
+        ) as client:
+            try:
+                _final_url, resp = await resolve_safe_redirect_async(
+                    url,
+                    client,
+                    method="GET",
+                    headers={"User-Agent": _BROWSER_UA, "Referer": "https://open.spotify.com/"},
+                )
+            except UnsafeURLError:
+                raise
+            except httpx.HTTPError as exc:
+                raise HTTPException(status_code=502, detail="Could not fetch preview audio.") from exc
+
+            try:
+                if resp.status_code != 200:
+                    raise HTTPException(status_code=404, detail="Preview audio unavailable.")
+                ctype = resp.headers.get("content-type", "").split(";")[0].strip().lower()
+                if not ctype.startswith("audio/"):
+                    raise HTTPException(status_code=422, detail="Remote URL did not return audio.")
+                buf = bytearray()
+                async for chunk in resp.aiter_bytes(STREAM_CHUNK_BYTES):
+                    buf.extend(chunk)
+                    if len(buf) > 3 * 1024 * 1024:
+                        raise HTTPException(status_code=413, detail="Preview audio exceeds size limit.")
+                data = bytes(buf)
+            finally:
+                await resp.aclose()
+
+        return Response(
+            content=data,
+            media_type="audio/mpeg",
+            headers={
+                "Cache-Control": "private, max-age=3600",
+                "Accept-Ranges": "bytes",
+                "X-Content-Type-Options": "nosniff",
+            },
         )
 
     @app.post("/api/stream-download")
