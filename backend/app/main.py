@@ -6,9 +6,11 @@ import asyncio
 from contextlib import asynccontextmanager
 import hmac
 import logging
+import os
 from pathlib import Path
 import re
 import shutil
+import time
 from urllib.parse import urlparse
 
 import httpx
@@ -31,6 +33,8 @@ from app.local_security import (
     verify_pairing_token,
 )
 from app.models import (
+    AppUpdateCheckResponse,
+    AppUpdateTriggerResponse,
     CreateJobRequest,
     CreateJobResponse,
     DownloadTicketResponse,
@@ -77,6 +81,26 @@ _BROWSER_UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 )
+
+
+_UPDATE_MANIFEST_URL = (
+    "https://github.com/siiyad/downlodly-web/releases/latest/download/latest.json"
+)
+_UPDATE_CACHE_TTL_SECONDS = 600.0
+_RELEASES_BASE_URL = "https://github.com/siiyad/downlodly-web/releases/tag/desktop-v"
+
+
+def _parse_semver(raw: str | None) -> tuple[int, ...] | None:
+    if not raw:
+        return None
+    cleaned = raw.strip().lstrip("vV").split("-", 1)[0].split("+", 1)[0]
+    parts = cleaned.split(".")
+    if not parts or not all(p.isdigit() for p in parts):
+        return None
+    nums = [int(p) for p in parts]
+    while len(nums) < 3:
+        nums.append(0)
+    return tuple(nums)
 
 
 def _read_file_chunk(path: "Path", offset: int, size: int) -> bytes:
@@ -409,6 +433,75 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             local_mode=cfg.local_mode,
             save_dir_name=cfg.effective_save_dir.name if cfg.local_mode else None,
             active_jobs=manager.active_count(),
+        )
+
+    update_cache: dict[str, object] = {"at": 0.0, "data": None}
+
+    @app.get("/api/app/update-check", response_model=AppUpdateCheckResponse)
+    async def check_app_update(force: bool = Query(default=False)) -> AppUpdateCheckResponse:
+        in_app_updater = cfg.local_mode and os.getenv("DOWNLODLY_DESKTOP_APP") == "1"
+        now = time.monotonic()
+        cached = update_cache.get("data")
+        cached_at = float(update_cache.get("at") or 0.0)
+        if not force and isinstance(cached, AppUpdateCheckResponse) and (now - cached_at) < _UPDATE_CACHE_TTL_SECONDS:
+            return cached.model_copy(update={"in_app_updater": in_app_updater})
+
+        try:
+            async with httpx.AsyncClient(
+                timeout=8.0,
+                follow_redirects=True,
+                proxy=cfg.pick_upstream_proxy(),
+                headers={"User-Agent": f"Downlodly/{cfg.app_version}"},
+            ) as client:
+                resp = await client.get(_UPDATE_MANIFEST_URL)
+                if resp.status_code != 200:
+                    raise httpx.HTTPStatusError(
+                        f"HTTP {resp.status_code}",
+                        request=resp.request,
+                        response=resp,
+                    )
+                payload = resp.json()
+            latest_ver = str(payload.get("version") or "").strip() or None
+            cur_tuple = _parse_semver(cfg.app_version)
+            lat_tuple = _parse_semver(latest_ver)
+            available = bool(cur_tuple and lat_tuple and lat_tuple > cur_tuple)
+            notes_raw = payload.get("notes")
+            notes = str(notes_raw).strip()[:400] if isinstance(notes_raw, str) and notes_raw.strip() else None
+            pub_date_raw = payload.get("pub_date")
+            pub_date = str(pub_date_raw).strip() if isinstance(pub_date_raw, str) and pub_date_raw.strip() else None
+            result = AppUpdateCheckResponse(
+                current_version=cfg.app_version,
+                latest_version=latest_ver,
+                update_available=available,
+                release_url=f"{_RELEASES_BASE_URL}{latest_ver}" if latest_ver else "https://github.com/siiyad/downlodly-web/releases/latest",
+                notes=notes,
+                pub_date=pub_date,
+                in_app_updater=in_app_updater,
+            )
+            update_cache["at"] = now
+            update_cache["data"] = result
+            return result
+        except Exception:
+            return AppUpdateCheckResponse(
+                current_version=cfg.app_version,
+                latest_version=None,
+                update_available=False,
+                release_url="https://github.com/siiyad/downlodly-web/releases/latest",
+                in_app_updater=in_app_updater,
+                error="Could not reach GitHub Releases right now.",
+            )
+
+    @app.post("/api/app/trigger-update", response_model=AppUpdateTriggerResponse)
+    async def trigger_app_update() -> AppUpdateTriggerResponse:
+        if not cfg.local_mode or os.getenv("DOWNLODLY_DESKTOP_APP") != "1":
+            raise HTTPException(
+                status_code=403,
+                detail="In-app automatic update is only available inside Downlodly Desktop.",
+            )
+        print("[DOWNLODLY_ACTION] CHECK_UPDATES", flush=True)
+        return AppUpdateTriggerResponse(
+            triggered=True,
+            message="Checking for updates...",
         )
 
     @app.post("/api/probe", response_model=ProbeResponse)

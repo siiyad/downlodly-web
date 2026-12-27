@@ -349,3 +349,19 @@ class SaveLocalResponse(BaseModel):
     saved_count: int
     directory_name: str
     relative_paths: list[str]
+
+
+class AppUpdateCheckResponse(BaseModel):
+    current_version: str
+    latest_version: str | None = None
+    update_available: bool = False
+    release_url: str | None = None
+    notes: str | None = None
+    pub_date: str | None = None
+    in_app_updater: bool = False
+    error: str | None = None
+
+
+class AppUpdateTriggerResponse(BaseModel):
+    triggered: bool
+    message: str

@@ -6,6 +6,8 @@ import {
 } from "./helper-config";
 import type {
   APIErrorPayload,
+  AppUpdateCheckResponse,
+  AppUpdateTriggerResponse,
   CreateJobRequest,
   CreateJobResponse,
   DownloadTicketResponse,
@@ -310,6 +312,28 @@ export async function searchSpotifyMatches(
 
 export function getSpotifyPreviewProxyUrl(previewUrl: string): string {
   return `${apiBase()}/api/spotify/preview?url=${encodeURIComponent(previewUrl)}`;
+}
+
+export async function checkAppUpdate(
+  force = false,
+): Promise<AppUpdateCheckResponse> {
+  const qs = force ? "?force=1" : "";
+  const res = await fetch(`${apiBase()}/api/app/update-check${qs}`, {
+    method: "GET",
+    headers: buildRequestHeaders(),
+    cache: "no-store",
+  });
+  if (!res.ok) throw await parseError(res);
+  return (await res.json()) as AppUpdateCheckResponse;
+}
+
+export async function triggerAppUpdate(): Promise<AppUpdateTriggerResponse> {
+  const res = await fetch(`${apiBase()}/api/app/trigger-update`, {
+    method: "POST",
+    headers: buildRequestHeaders({ json: true }),
+  });
+  if (!res.ok) throw await parseError(res);
+  return (await res.json()) as AppUpdateTriggerResponse;
 }
 
 function extractFilenameFromDisposition(

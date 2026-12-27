@@ -183,9 +183,9 @@ export function PlatformLogoStrip() {
         <li
           key={platform.id}
           title={platform.id === "x" ? "X (Twitter)" : platform.label}
-          className="inline-flex shrink-0 items-center justify-center gap-2 h-9 px-3 rounded-full bg-white border border-[#e2e8f0] shadow-[0_1px_2px_rgba(15,23,42,0.03)] text-[13px] leading-none font-medium text-[#1e293b] whitespace-nowrap select-none hover:-translate-y-0.5 hover:border-[#cbd5e1] hover:bg-[#f8fafc] motion-reduce:hover:translate-y-0 transition-[transform,border-color,background-color] duration-150"
+          className="inline-flex shrink-0 items-center justify-center gap-2 h-9 px-3 rounded-full bg-card border border-border shadow-[var(--shadow-card)] text-[13px] leading-none font-medium text-ink-2 whitespace-nowrap select-none hover:-translate-y-0.5 hover:border-border-strong hover:bg-surface motion-reduce:hover:translate-y-0 transition-[transform,border-color,background-color] duration-150"
         >
-          <span className="w-[18px] h-[18px] shrink-0 flex items-center justify-center">
+          <span className="w-[18px] h-[18px] shrink-0 flex items-center justify-center rounded-[5px] dark:ring-1 dark:ring-white/10">
             {platform.icon}
           </span>
           <span>{platform.label}</span>

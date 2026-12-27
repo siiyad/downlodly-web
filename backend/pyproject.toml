@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "downlodly-helper"
-version = "1.0.3"
+version = "1.0.4"
 description = "Tiny local loopback helper for Downlodly Web (runs yt-dlp and FFmpeg on your own IP)."
 readme = "README.md"
 license = "MIT"

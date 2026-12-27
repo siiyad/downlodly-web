@@ -35,12 +35,12 @@ export function DesktopDownloadNote({ message }: { message: string }) {
     <p
       role="status"
       aria-live="polite"
-      className="dl-reveal flex items-start gap-2 rounded-lg border border-[#dbeafe] bg-[#eff6ff] px-3 py-2.5 text-[13px] text-[#1e3a8a] leading-relaxed text-left"
+      className="dl-reveal flex items-start gap-2 rounded-lg border border-accent-border bg-accent-soft px-3 py-2.5 text-[13px] text-accent-text leading-relaxed text-left"
     >
       <Check
         size={15}
         aria-hidden="true"
-        className="shrink-0 mt-0.5 text-[#2563eb]"
+        className="shrink-0 mt-0.5 text-accent"
       />
       <span>{message}</span>
     </p>
@@ -62,7 +62,7 @@ export function OtherVersionsToggle({
       aria-expanded={open}
       aria-controls={controlsId}
       onClick={onToggle}
-      className="inline-flex items-center gap-1 text-[13px] font-medium text-[#334155] hover:text-[#0f172a] transition-colors duration-150 cursor-pointer"
+      className="inline-flex items-center gap-1 text-[13px] font-medium text-ink-2 hover:text-ink transition-colors duration-150 cursor-pointer"
     >
       <span>Other versions</span>
       <ChevronDown
@@ -110,8 +110,8 @@ export function DesktopOtherVersionsList({
               layout === "grid" ? "justify-center" : ""
             } gap-1.5 min-h-[36px] px-3 rounded-lg border text-[13px] font-medium transition-colors duration-150 no-underline ${
               isDetected
-                ? "border-[#bfdbfe] bg-[#eff6ff] text-[#1d4ed8] hover:bg-[#dbeafe]"
-                : "border-[#e2e8f0] bg-[#f8fafc] text-[#334155] hover:bg-[#eff6ff] hover:border-[#bfdbfe] hover:text-[#1d4ed8]"
+                ? "border-accent-border bg-accent-soft text-accent-text hover:opacity-90"
+                : "border-border bg-surface text-ink-2 hover:bg-accent-soft hover:border-accent-border hover:text-accent-text"
             }`}
           >
             <Download size={13} aria-hidden="true" className="opacity-75 shrink-0" />

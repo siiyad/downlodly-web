@@ -324,6 +324,22 @@ export interface SaveLocalResponse {
   relative_paths: string[];
 }
 
+export interface AppUpdateCheckResponse {
+  current_version: string;
+  latest_version: string | null;
+  update_available: boolean;
+  release_url: string | null;
+  notes?: string | null;
+  pub_date?: string | null;
+  in_app_updater: boolean;
+  error?: string | null;
+}
+
+export interface AppUpdateTriggerResponse {
+  triggered: boolean;
+  message: string;
+}
+
 export type HelperSetupReason =
   | "not_running"
   | "pairing_needed"

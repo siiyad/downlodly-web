@@ -455,23 +455,23 @@ export function StreamWorkbench({
         aria-busy="true"
         aria-live="polite"
         aria-label={isWakingEngine ? "Waking media engine" : "Inspecting media"}
-        className="dl-reveal bg-white border border-[#e2e8f0] rounded-2xl p-6 space-y-5 shadow-[0_1px_3px_rgba(15,23,42,0.04)]"
+        className="dl-reveal bg-card border border-border rounded-2xl p-6 space-y-5 shadow-[var(--shadow-card)]"
       >
         {isWakingEngine ? (
-          <p className="text-sm font-medium text-[#334155]">
+          <p className="text-sm font-medium text-ink-2">
             Waking media engine...
           </p>
         ) : null}
         <div className="flex flex-col sm:flex-row gap-4">
-          <div className="w-full sm:w-44 aspect-video rounded-lg bg-[#f1f5f9] animate-pulse shrink-0" />
+          <div className="w-full sm:w-44 aspect-video rounded-lg bg-surface-hover animate-pulse shrink-0" />
           <div className="flex-1 space-y-2.5 pt-1">
-            <div className="h-5 w-4/5 rounded bg-[#f1f5f9] animate-pulse" />
-            <div className="h-4 w-1/2 rounded bg-[#f1f5f9] animate-pulse" />
+            <div className="h-5 w-4/5 rounded bg-surface-hover animate-pulse" />
+            <div className="h-4 w-1/2 rounded bg-surface-hover animate-pulse" />
           </div>
         </div>
         <div className="space-y-2.5">
-          <div className="h-11 w-full rounded-xl bg-[#f1f5f9] animate-pulse" />
-          <div className="h-11 w-full rounded-xl bg-[#f1f5f9] animate-pulse" />
+          <div className="h-11 w-full rounded-xl bg-surface-hover animate-pulse" />
+          <div className="h-11 w-full rounded-xl bg-surface-hover animate-pulse" />
         </div>
       </section>
     );
@@ -500,29 +500,29 @@ export function StreamWorkbench({
           : "Streaming";
 
     const badgeClasses = completed
-      ? "bg-[#f0fdf4] text-[#15803d] border-[#bbf7d0]"
+      ? "bg-success-soft text-success border-success-border"
       : failed
-        ? "bg-[#fef2f2] text-[#b91c1c] border-[#fecaca]"
+        ? "bg-error-soft text-error border-error-border"
         : cancelled
-          ? "bg-[#f8fafc] text-[#475569] border-[#e2e8f0]"
-          : "bg-[#eff6ff] text-[#1d4ed8] border-[#bfdbfe]";
+          ? "bg-surface text-muted-strong border-border"
+          : "bg-accent-soft text-accent-text border-accent-border";
 
     return (
       <section
         aria-live="polite"
         aria-labelledby="direct-stream-title"
-        className="dl-reveal bg-white border border-[#e2e8f0] rounded-2xl shadow-[0_1px_3px_rgba(15,23,42,0.04)] overflow-hidden"
+        className="dl-reveal bg-card border border-border rounded-2xl shadow-[var(--shadow-card)] overflow-hidden"
       >
         <div className="p-5 sm:p-6 space-y-5">
           <div className="flex flex-col-reverse sm:flex-row sm:items-start justify-between gap-2.5 sm:gap-3">
             <div className="min-w-0 space-y-1.5">
               <h2
                 id="direct-stream-title"
-                className="text-[17px] sm:text-[19px] font-semibold text-[#0f172a] break-words leading-snug"
+                className="text-[17px] sm:text-[19px] font-semibold text-ink break-words leading-snug"
               >
                 {directStream.title}
               </h2>
-              <p className="text-sm text-[#475569] tabular-nums">
+              <p className="text-sm text-muted-strong tabular-nums">
                 {directStream.formatLabel}
                 {directStream.loadedBytes > 0
                   ? ` · ${formatBytes(directStream.loadedBytes)}`
@@ -539,7 +539,7 @@ export function StreamWorkbench({
 
           <div className="space-y-2.5">
             <div
-              className="w-full h-2.5 rounded-full bg-[#e2e8f0] overflow-hidden"
+              className="w-full h-2.5 rounded-full bg-track overflow-hidden"
               role="progressbar"
               aria-valuenow={hasKnownTotal || completed ? percent : undefined}
               aria-valuemin={0}
@@ -559,14 +559,14 @@ export function StreamWorkbench({
               )}
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-[#334155]">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-ink-2">
               <span>
                 {streaming
                   ? "Streaming directly to your device..."
                   : completed
                     ? helperMode
                       ? "Saved directly to your device via your local helper."
-                      : "Saved directly to your device — zero files stored on our servers."
+                      : "Saved to your device."
                     : cancelled
                       ? "Transfer cancelled."
                       : "Stream interrupted."}
@@ -586,21 +586,21 @@ export function StreamWorkbench({
           {failed && directStream.error ? (
             <div
               role="alert"
-              className="rounded-xl border border-[#fecaca] bg-[#fef2f2] px-4 py-3 space-y-1 text-sm text-[#334155]"
+              className="rounded-xl border border-error-border bg-error-soft px-4 py-3 space-y-1 text-sm text-ink-2"
             >
-              <p className="font-semibold text-[#991b1b]">
+              <p className="font-semibold text-error-text">
                 {directStream.error.title}
               </p>
               <p>{directStream.error.message}</p>
               {directStream.error.hint ? (
-                <p className="text-[13px] text-[#475569]">{directStream.error.hint}</p>
+                <p className="text-[13px] text-muted-strong">{directStream.error.hint}</p>
               ) : null}
             </div>
           ) : null}
 
           <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
             {completed && directStream.filename ? (
-              <span className="text-sm font-medium text-[#15803d] truncate">
+              <span className="text-sm font-medium text-success truncate">
                 {directStream.filename}
               </span>
             ) : (
@@ -612,7 +612,7 @@ export function StreamWorkbench({
                 <a
                   href={directStream.blobUrl}
                   download={directStream.filename}
-                  className="inline-flex items-center justify-center gap-2 min-h-[40px] px-4 rounded-lg bg-[#2563eb] hover:bg-[#1d4ed8] text-white text-sm font-semibold transition-colors duration-150 cursor-pointer no-underline"
+                  className="inline-flex items-center justify-center gap-2 min-h-[40px] px-4 rounded-lg bg-accent hover:bg-accent-hover text-white text-sm font-semibold transition-colors duration-150 cursor-pointer no-underline"
                 >
                   <ArrowDownToLine size={15} aria-hidden="true" />
                   <span>Save to Device</span>
@@ -623,7 +623,7 @@ export function StreamWorkbench({
                 <button
                   type="button"
                   onClick={onCancelDirectStream}
-                  className="inline-flex items-center gap-1.5 min-h-[38px] px-4 rounded-lg border border-[#e2e8f0] bg-white hover:bg-[#f8fafc] text-sm font-medium text-[#334155] transition-colors duration-150 cursor-pointer shrink-0"
+                  className="inline-flex items-center gap-1.5 min-h-[38px] px-4 rounded-lg border border-border bg-card hover:bg-surface text-sm font-medium text-ink-2 transition-colors duration-150 cursor-pointer shrink-0"
                 >
                   <Ban size={15} aria-hidden="true" />
                   <span>Cancel</span>
@@ -632,7 +632,7 @@ export function StreamWorkbench({
                 <button
                   type="button"
                   onClick={onResetJobView}
-                  className="inline-flex items-center gap-1.5 min-h-[40px] px-4 rounded-lg border border-[#e2e8f0] bg-white hover:bg-[#f8fafc] text-sm font-medium text-[#0f172a] transition-colors duration-150 cursor-pointer shrink-0"
+                  className="inline-flex items-center gap-1.5 min-h-[40px] px-4 rounded-lg border border-border bg-card hover:bg-surface text-sm font-medium text-ink transition-colors duration-150 cursor-pointer shrink-0"
                 >
                   <RotateCcw size={15} aria-hidden="true" />
                   <span>Back to formats</span>
@@ -666,29 +666,29 @@ export function StreamWorkbench({
         : "#2563eb";
 
     const badgeClasses = completed
-      ? "bg-[#f0fdf4] text-[#15803d] border-[#bbf7d0]"
+      ? "bg-success-soft text-success border-success-border"
       : failed
-        ? "bg-[#fef2f2] text-[#b91c1c] border-[#fecaca]"
+        ? "bg-error-soft text-error border-error-border"
         : activeJob.status === "cancelled"
-          ? "bg-[#f8fafc] text-[#475569] border-[#e2e8f0]"
-          : "bg-[#eff6ff] text-[#1d4ed8] border-[#bfdbfe]";
+          ? "bg-surface text-muted-strong border-border"
+          : "bg-accent-soft text-accent-text border-accent-border";
 
     return (
       <section
         aria-live="polite"
         aria-labelledby="active-job-title"
-        className="dl-reveal bg-white border border-[#e2e8f0] rounded-2xl shadow-[0_1px_3px_rgba(15,23,42,0.04)] overflow-hidden"
+        className="dl-reveal bg-card border border-border rounded-2xl shadow-[var(--shadow-card)] overflow-hidden"
       >
         <div className="p-5 sm:p-6 space-y-5">
           <div className="flex flex-col-reverse sm:flex-row sm:items-start justify-between gap-2.5 sm:gap-3">
             <div className="min-w-0 space-y-1.5">
               <h2
                 id="active-job-title"
-                className="text-[17px] sm:text-[19px] font-semibold text-[#0f172a] break-words leading-snug"
+                className="text-[17px] sm:text-[19px] font-semibold text-ink break-words leading-snug"
               >
                 {activeJob.title}
               </h2>
-              <p className="text-sm text-[#475569] tabular-nums">
+              <p className="text-sm text-muted-strong tabular-nums">
                 {activeJob.container.toUpperCase()}
                 {activeJob.total_items > 1
                   ? ` · ${activeJob.current_item_index}/${activeJob.total_items} items`
@@ -709,7 +709,7 @@ export function StreamWorkbench({
 
           <div className="space-y-2.5">
             <div
-              className="w-full h-2.5 rounded-full bg-[#e2e8f0] overflow-hidden"
+              className="w-full h-2.5 rounded-full bg-track overflow-hidden"
               role="progressbar"
               aria-valuenow={Math.round(activeJob.percent)}
               aria-valuemin={0}
@@ -725,7 +725,7 @@ export function StreamWorkbench({
               />
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-[#334155] tabular-nums">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-ink-2 tabular-nums">
               <span className="font-medium">{stageText}</span>
               <span className="font-medium">
                 {Math.round(activeJob.percent)}%
@@ -739,7 +739,7 @@ export function StreamWorkbench({
           {failed ? (
             <div
               role="alert"
-              className="rounded-xl border border-[#fecaca] bg-[#fef2f2] px-4 py-3 text-sm text-[#334155]"
+              className="rounded-xl border border-error-border bg-error-soft px-4 py-3 text-sm text-ink-2"
             >
               {activeJob.error_detail?.message ||
                 activeJob.error ||
@@ -750,20 +750,20 @@ export function StreamWorkbench({
           {completed && activeJob.outputs.length > 0 ? (
             <div className="space-y-3 pt-1">
               {jobDeliveryStatus === "saved" ? (
-                <div className="rounded-xl border border-[#bbf7d0] bg-[#f0fdf4] px-4 py-3 text-sm text-[#166534] flex items-center justify-between gap-3">
+                <div className="rounded-xl border border-success-border bg-success-soft px-4 py-3 text-sm text-success-text flex items-center justify-between gap-3">
                   <span>
                     Download triggered — if your browser blocked automatic downloads, click Save to Device below.
                   </span>
                 </div>
               ) : jobDeliveryStatus === "expired" ? (
-                <div className="rounded-xl border border-[#e2e8f0] bg-[#f8fafc] px-4 py-3 text-sm text-[#334155]">
+                <div className="rounded-xl border border-border bg-surface px-4 py-3 text-sm text-ink-2">
                   {jobDeliveryMessage ||
                     "This one-time download has already been used and deleted from the server."}
                 </div>
               ) : jobDeliveryStatus === "error" && jobDeliveryMessage ? (
                 <div
                   role="alert"
-                  className="rounded-xl border border-[#fecaca] bg-[#fef2f2] px-4 py-3 text-sm text-[#991b1b]"
+                  className="rounded-xl border border-error-border bg-error-soft px-4 py-3 text-sm text-error-text"
                 >
                   {jobDeliveryMessage}
                 </div>
@@ -796,7 +796,7 @@ export function StreamWorkbench({
                           filename: downloadFilename,
                         })
                       }
-                      className="inline-flex items-center justify-center gap-2 min-h-[42px] px-5 rounded-xl bg-[#2563eb] hover:bg-[#1d4ed8] text-white text-sm font-semibold transition-colors duration-150 flex-1 sm:flex-initial cursor-pointer"
+                      className="inline-flex items-center justify-center gap-2 min-h-[42px] px-5 rounded-xl bg-accent hover:bg-accent-hover text-white text-sm font-semibold transition-colors duration-150 flex-1 sm:flex-initial cursor-pointer"
                     >
                       {bundleZip ? (
                         <Archive size={16} aria-hidden="true" />
@@ -824,7 +824,7 @@ export function StreamWorkbench({
                         }
                         onMarkJobSaved(activeJob);
                       }}
-                      className="inline-flex items-center justify-center gap-2 min-h-[42px] px-5 rounded-xl bg-[#2563eb] hover:bg-[#1d4ed8] text-white text-sm font-semibold transition-colors duration-150 flex-1 sm:flex-initial cursor-pointer no-underline"
+                      className="inline-flex items-center justify-center gap-2 min-h-[42px] px-5 rounded-xl bg-accent hover:bg-accent-hover text-white text-sm font-semibold transition-colors duration-150 flex-1 sm:flex-initial cursor-pointer no-underline"
                     >
                       {bundleZip ? (
                         <Archive size={16} aria-hidden="true" />
@@ -844,7 +844,7 @@ export function StreamWorkbench({
                   <button
                     type="button"
                     onClick={() => void handleSaveToHelperDir(activeJob)}
-                    className="inline-flex items-center justify-center gap-2 min-h-[42px] px-4 rounded-xl bg-white border border-[#e2e8f0] hover:bg-[#f8fafc] text-sm font-medium text-[#0f172a] transition-colors duration-150 cursor-pointer"
+                    className="inline-flex items-center justify-center gap-2 min-h-[42px] px-4 rounded-xl bg-card border border-border hover:bg-surface text-sm font-medium text-ink transition-colors duration-150 cursor-pointer"
                   >
                     <FolderOutput size={16} aria-hidden="true" />
                     <span>Save to {saveDirName || "Downlodly"}</span>
@@ -857,7 +857,7 @@ export function StreamWorkbench({
                   <button
                     type="button"
                     onClick={() => void handleSaveToFolder(activeJob)}
-                    className="inline-flex items-center justify-center gap-2 min-h-[42px] px-4 rounded-xl bg-white border border-[#e2e8f0] hover:bg-[#f8fafc] text-sm font-medium text-[#0f172a] transition-colors duration-150 cursor-pointer"
+                    className="inline-flex items-center justify-center gap-2 min-h-[42px] px-4 rounded-xl bg-card border border-border hover:bg-surface text-sm font-medium text-ink transition-colors duration-150 cursor-pointer"
                   >
                     <FolderOutput size={16} aria-hidden="true" />
                     <span>Save Folder</span>
@@ -868,7 +868,7 @@ export function StreamWorkbench({
                   <button
                     type="button"
                     onClick={onResetJobView}
-                    className="inline-flex items-center justify-center gap-1.5 min-h-[42px] px-4 rounded-xl border border-[#e2e8f0] bg-white text-sm font-medium text-[#475569] hover:text-[#0f172a] hover:bg-[#f8fafc] transition-colors duration-150 cursor-pointer"
+                    className="inline-flex items-center justify-center gap-1.5 min-h-[42px] px-4 rounded-xl border border-border bg-card text-sm font-medium text-muted-strong hover:text-ink hover:bg-surface transition-colors duration-150 cursor-pointer"
                   >
                     <RotateCcw size={15} aria-hidden="true" />
                     <span>Formats</span>
@@ -877,14 +877,14 @@ export function StreamWorkbench({
               </div>
 
               {folderSaveNote ? (
-                <p className="text-sm font-medium text-[#15803d]">
+                <p className="text-sm font-medium text-success">
                   {folderSaveNote}
                 </p>
               ) : null}
 
               {activeJob.outputs.length > 1 &&
               jobDeliveryStatus !== "expired" ? (
-                <ul className="divide-y divide-[#e2e8f0] border-t border-[#e2e8f0] pt-1">
+                <ul className="divide-y divide-border border-t border-border pt-1">
                   {activeJob.outputs.map((out) => {
                     const usableTicket =
                       helperMode && isDownloadTicketUsable(downloadTicket)
@@ -895,7 +895,7 @@ export function StreamWorkbench({
                         key={out.relative_path}
                         className="flex items-center justify-between gap-3 py-2.5 text-sm"
                       >
-                        <span className="text-[#334155] truncate">
+                        <span className="text-ink-2 truncate">
                           {out.relative_path}
                         </span>
                         {helperMode && !usableTicket ? (
@@ -907,7 +907,7 @@ export function StreamWorkbench({
                                 filename: out.filename,
                               })
                             }
-                            className="font-medium text-[#2563eb] hover:underline shrink-0 tabular-nums cursor-pointer"
+                            className="font-medium text-accent hover:underline shrink-0 tabular-nums cursor-pointer"
                           >
                             {formatBytes(out.size_bytes)}
                           </button>
@@ -932,7 +932,7 @@ export function StreamWorkbench({
                                 });
                               }
                             }}
-                            className="font-medium text-[#2563eb] hover:underline shrink-0 tabular-nums"
+                            className="font-medium text-accent hover:underline shrink-0 tabular-nums"
                           >
                             {formatBytes(out.size_bytes)}
                           </a>
@@ -949,7 +949,7 @@ export function StreamWorkbench({
                 <button
                   type="button"
                   onClick={() => void onCancelJob(activeJob.job_id)}
-                  className="inline-flex items-center gap-1.5 min-h-[38px] px-4 rounded-lg border border-[#e2e8f0] bg-white hover:bg-[#f8fafc] text-sm font-medium text-[#334155] transition-colors duration-150 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 min-h-[38px] px-4 rounded-lg border border-border bg-card hover:bg-surface text-sm font-medium text-ink-2 transition-colors duration-150 cursor-pointer"
                 >
                   <Ban size={15} aria-hidden="true" />
                   <span>Cancel</span>
@@ -958,7 +958,7 @@ export function StreamWorkbench({
                 <button
                   type="button"
                   onClick={onResetJobView}
-                  className="inline-flex items-center gap-1.5 min-h-[38px] px-4 rounded-lg border border-[#e2e8f0] bg-white hover:bg-[#f8fafc] text-sm font-medium text-[#0f172a] transition-colors duration-150 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 min-h-[38px] px-4 rounded-lg border border-border bg-card hover:bg-surface text-sm font-medium text-ink transition-colors duration-150 cursor-pointer"
                 >
                   <RotateCcw size={15} aria-hidden="true" />
                   <span>Back to options</span>
@@ -1162,13 +1162,13 @@ export function StreamWorkbench({
   return (
     <section
       aria-labelledby="workbench-title"
-      className="dl-reveal bg-white border border-[#e2e8f0] rounded-2xl shadow-[0_1px_3px_rgba(15,23,42,0.04)] overflow-hidden"
+      className="dl-reveal bg-card border border-border rounded-2xl shadow-[var(--shadow-card)] overflow-hidden"
     >
       {/* Media Header */}
-      <div className="p-5 sm:p-6 border-b border-[#e2e8f0]">
+      <div className="p-5 sm:p-6 border-b border-border">
         <div className="flex flex-col sm:flex-row gap-4 items-start">
           <div
-            className={`relative w-full sm:w-44 rounded-lg overflow-hidden bg-[#f8fafc] border border-[#e2e8f0] shrink-0 flex items-center justify-center ${
+            className={`relative w-full sm:w-44 rounded-lg overflow-hidden bg-surface border border-border shrink-0 flex items-center justify-center ${
               isImageSource ? "h-40 sm:h-32 p-1.5" : "aspect-video"
             }`}
           >
@@ -1209,20 +1209,20 @@ export function StreamWorkbench({
 
           <div className="flex-1 min-w-0 space-y-2">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[13px] font-medium bg-[#f8fafc] border border-[#e2e8f0] text-[#334155]">
+              <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[13px] font-medium bg-surface border border-border text-ink-2">
                 {typeLabel}
               </span>
-              <span className="text-sm text-[#475569] truncate">{sourceDomain}</span>
+              <span className="text-sm text-muted-strong truncate">{sourceDomain}</span>
             </div>
 
             <h2
               id="workbench-title"
-              className="text-[17px] sm:text-[19px] font-semibold text-[#0f172a] leading-snug break-words"
+              className="text-[17px] sm:text-[19px] font-semibold text-ink leading-snug break-words"
             >
               {probe.title}
             </h2>
 
-            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-sm text-[#475569]">
+            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-sm text-muted-strong">
               {probe.image_info?.width && probe.image_info?.height ? (
                 <span className="tabular-nums">
                   {probe.image_info.width} × {probe.image_info.height}
@@ -1260,9 +1260,9 @@ export function StreamWorkbench({
       <form onSubmit={handleSubmit}>
         {/* Playlist items (when present) */}
         {isPlaylist ? (
-          <div className="px-5 sm:px-6 py-4 border-b border-[#e2e8f0] space-y-2.5">
+          <div className="px-5 sm:px-6 py-4 border-b border-border space-y-2.5">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-[13px] font-medium text-[#334155] tabular-nums">
+              <span className="text-[13px] font-medium text-ink-2 tabular-nums">
                 {selectedPlaylistItems.length} of {probe.entries.length} selected
               </span>
               <div className="flex items-center gap-2 text-[13px]">
@@ -1271,7 +1271,7 @@ export function StreamWorkbench({
                   onClick={() =>
                     setSelectedEntryIds(new Set(probe.entries.map((e) => e.id)))
                   }
-                  className="text-[#2563eb] font-medium hover:underline cursor-pointer"
+                  className="text-accent font-medium hover:underline cursor-pointer"
                 >
                   Select all
                 </button>
@@ -1281,20 +1281,20 @@ export function StreamWorkbench({
                 <button
                   type="button"
                   onClick={() => setSelectedEntryIds(new Set())}
-                  className="text-[#475569] font-medium hover:text-[#0f172a] hover:underline cursor-pointer"
+                  className="text-muted-strong font-medium hover:text-ink hover:underline cursor-pointer"
                 >
                   Clear
                 </button>
               </div>
             </div>
 
-            <div className="max-h-44 overflow-y-auto divide-y divide-[#e2e8f0] border border-[#e2e8f0] rounded-xl">
+            <div className="max-h-44 overflow-y-auto divide-y divide-border border border-border rounded-xl">
               {probe.entries.map((entry) => {
                 const checked = selectedEntryIds.has(entry.id);
                 return (
                   <label
                     key={entry.id}
-                    className="flex items-center justify-between gap-3 px-3 py-2.5 text-sm hover:bg-[#f8fafc] cursor-pointer"
+                    className="flex items-center justify-between gap-3 px-3 py-2.5 text-sm hover:bg-surface cursor-pointer"
                   >
                     <span className="flex items-center gap-2.5 min-w-0">
                       <input
@@ -1310,12 +1310,12 @@ export function StreamWorkbench({
                         }}
                         className="accent-[#2563eb] shrink-0"
                       />
-                      <span className="text-[13px] text-[#475569] tabular-nums shrink-0">
+                      <span className="text-[13px] text-muted-strong tabular-nums shrink-0">
                         {String(entry.index).padStart(2, "0")}
                       </span>
-                      <span className="text-[#0f172a] truncate">{entry.title}</span>
+                      <span className="text-ink truncate">{entry.title}</span>
                     </span>
-                    <span className="text-[13px] text-[#475569] tabular-nums shrink-0">
+                    <span className="text-[13px] text-muted-strong tabular-nums shrink-0">
                       {formatDuration(entry.duration_seconds)}
                     </span>
                   </label>
@@ -1332,7 +1332,7 @@ export function StreamWorkbench({
               <div
                 role="tablist"
                 aria-label="Output format"
-                className="inline-flex items-center p-1 rounded-xl bg-[#f8fafc] border border-[#e2e8f0]"
+                className="inline-flex items-center p-1 rounded-xl bg-surface border border-border"
               >
                 {availableTabs.includes("video") ? (
                   <button
@@ -1344,8 +1344,8 @@ export function StreamWorkbench({
                     onKeyDown={handleTabKeyDown}
                     className={`inline-flex items-center justify-center gap-1.5 min-h-[36px] px-2.5 sm:px-3.5 rounded-lg text-[13px] sm:text-sm font-medium whitespace-nowrap transition-[background-color,color,box-shadow] duration-150 cursor-pointer ${
                       mediaTab === "video"
-                        ? "bg-white text-[#0f172a] shadow-xs"
-                        : "text-[#475569] hover:text-[#0f172a]"
+                        ? "bg-card text-ink shadow-xs"
+                        : "text-muted-strong hover:text-ink"
                     }`}
                   >
                     <Film size={15} aria-hidden="true" />
@@ -1363,8 +1363,8 @@ export function StreamWorkbench({
                     onKeyDown={handleTabKeyDown}
                     className={`inline-flex items-center justify-center gap-1.5 min-h-[36px] px-2.5 sm:px-3.5 rounded-lg text-[13px] sm:text-sm font-medium whitespace-nowrap transition-[background-color,color,box-shadow] duration-150 cursor-pointer ${
                       mediaTab === "audio"
-                        ? "bg-white text-[#0f172a] shadow-xs"
-                        : "text-[#475569] hover:text-[#0f172a]"
+                        ? "bg-card text-ink shadow-xs"
+                        : "text-muted-strong hover:text-ink"
                     }`}
                   >
                     <Headphones size={15} aria-hidden="true" />
@@ -1382,8 +1382,8 @@ export function StreamWorkbench({
                     onKeyDown={handleTabKeyDown}
                     className={`inline-flex items-center justify-center gap-1.5 min-h-[36px] px-2.5 sm:px-3.5 rounded-lg text-[13px] sm:text-sm font-medium whitespace-nowrap transition-[background-color,color,box-shadow] duration-150 cursor-pointer ${
                       mediaTab === "cover"
-                        ? "bg-white text-[#0f172a] shadow-xs"
-                        : "text-[#475569] hover:text-[#0f172a]"
+                        ? "bg-card text-ink shadow-xs"
+                        : "text-muted-strong hover:text-ink"
                     }`}
                   >
                     <ImageIcon size={15} aria-hidden="true" />
@@ -1392,7 +1392,7 @@ export function StreamWorkbench({
                 ) : null}
               </div>
             ) : (
-              <span className="text-sm font-semibold text-[#334155]">
+              <span className="text-sm font-semibold text-ink-2">
                 {mediaTab === "image" ? "Image export" : "Audio export"}
               </span>
             )}
@@ -1409,8 +1409,8 @@ export function StreamWorkbench({
                       onClick={() => setContainer(item.id)}
                       className={`min-h-[36px] px-3 rounded-lg text-[13px] font-semibold border transition-colors duration-150 cursor-pointer ${
                         selected
-                          ? "bg-[#eff6ff] border-[#2563eb] text-[#1d4ed8]"
-                          : "bg-white border-[#e2e8f0] text-[#334155] hover:bg-[#f8fafc] hover:text-[#0f172a]"
+                          ? "bg-accent-soft border-accent text-accent-text"
+                          : "bg-card border-border text-ink-2 hover:bg-surface hover:text-ink"
                       }`}
                     >
                       {item.label}
@@ -1431,8 +1431,8 @@ export function StreamWorkbench({
                       onClick={() => setAudioBitrate(rate)}
                       className={`min-h-[36px] px-3 rounded-lg text-[13px] font-semibold tabular-nums border transition-colors duration-150 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
                         selected && !activeAudioSpec?.lossless
-                          ? "bg-[#eff6ff] border-[#2563eb] text-[#1d4ed8]"
-                          : "bg-white border-[#e2e8f0] text-[#334155] hover:bg-[#f8fafc] hover:text-[#0f172a]"
+                          ? "bg-accent-soft border-accent text-accent-text"
+                          : "bg-card border-border text-ink-2 hover:bg-surface hover:text-ink"
                       }`}
                     >
                       {rate}
@@ -1452,8 +1452,8 @@ export function StreamWorkbench({
                       onClick={() => setImageQuality(q)}
                       className={`min-h-[36px] px-3 rounded-lg text-[13px] font-semibold tabular-nums border transition-colors duration-150 cursor-pointer ${
                         selected
-                          ? "bg-[#eff6ff] border-[#2563eb] text-[#1d4ed8]"
-                          : "bg-white border-[#e2e8f0] text-[#334155] hover:bg-[#f8fafc] hover:text-[#0f172a]"
+                          ? "bg-accent-soft border-accent text-accent-text"
+                          : "bg-card border-border text-ink-2 hover:bg-surface hover:text-ink"
                       }`}
                     >
                       Q{q}
@@ -1471,7 +1471,7 @@ export function StreamWorkbench({
               aria-labelledby={mediaTab === "cover" ? "tab-cover" : undefined}
               className="space-y-4"
             >
-              <div className="divide-y divide-[#e2e8f0] border border-[#e2e8f0] rounded-xl overflow-hidden">
+              <div className="divide-y divide-border border border-border rounded-xl overflow-hidden">
                 {allowedImageFormats.map((fmtId) => {
                   const meta = IMAGE_FORMAT_META.find((m) => m.id === fmtId);
                   if (!meta) return null;
@@ -1487,20 +1487,20 @@ export function StreamWorkbench({
                       aria-pressed={selected}
                       onClick={() => setImageFormat(fmtId)}
                       className={`w-full flex items-center justify-between gap-3 px-4 py-3 text-left transition-colors duration-150 cursor-pointer ${
-                        selected ? "bg-[#eff6ff]" : "bg-white hover:bg-[#f8fafc]"
+                        selected ? "bg-accent-soft" : "bg-card hover:bg-surface"
                       }`}
                     >
                       <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 min-w-0">
-                        <span className="text-[15px] font-semibold text-[#0f172a]">
+                        <span className="text-[15px] font-semibold text-ink">
                           {labelText}
                         </span>
-                        <span className="text-[13px] text-[#475569]">{meta.note}</span>
+                        <span className="text-[13px] text-muted-strong">{meta.note}</span>
                       </div>
                       <span
                         className={`w-5 h-5 rounded-full flex items-center justify-center border shrink-0 ${
                           selected
-                            ? "bg-[#2563eb] border-[#2563eb] text-white"
-                            : "border-[#cbd5e1] bg-white"
+                            ? "bg-accent border-accent text-white"
+                            : "border-border-strong bg-card"
                         }`}
                       >
                         {selected ? <Check size={12} aria-hidden="true" /> : null}
@@ -1512,7 +1512,7 @@ export function StreamWorkbench({
 
               {canResizeImage ? (
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                  <span className="text-[13px] font-medium text-[#334155]">
+                  <span className="text-[13px] font-medium text-ink-2">
                     Output dimensions
                   </span>
                   <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Resize preset">
@@ -1526,8 +1526,8 @@ export function StreamWorkbench({
                           onClick={() => setImageMaxWidth(preset.width)}
                           className={`min-h-[34px] px-3 rounded-lg text-[13px] font-medium tabular-nums border transition-colors duration-150 cursor-pointer ${
                             selected
-                              ? "bg-[#eff6ff] border-[#2563eb] text-[#1d4ed8]"
-                              : "bg-white border-[#e2e8f0] text-[#334155] hover:bg-[#f8fafc] hover:text-[#0f172a]"
+                              ? "bg-accent-soft border-accent text-accent-text"
+                              : "bg-card border-border text-ink-2 hover:bg-surface hover:text-ink"
                           }`}
                         >
                           {preset.label}
@@ -1542,7 +1542,7 @@ export function StreamWorkbench({
             <div
               role="tabpanel"
               aria-labelledby="tab-video"
-              className="divide-y divide-[#e2e8f0] border border-[#e2e8f0] rounded-xl overflow-hidden"
+              className="divide-y divide-border border border-border rounded-xl overflow-hidden"
             >
               <button
                 type="button"
@@ -1553,23 +1553,23 @@ export function StreamWorkbench({
                 }}
                 className={`w-full flex items-center justify-between gap-3 px-4 py-3 text-left transition-colors duration-150 cursor-pointer ${
                   !selectedFormatId && qualityPreset === "best"
-                    ? "bg-[#eff6ff]"
-                    : "bg-white hover:bg-[#f8fafc]"
+                    ? "bg-accent-soft"
+                    : "bg-card hover:bg-surface"
                 }`}
               >
                 <div className="min-w-0">
-                  <span className="text-[15px] font-semibold text-[#0f172a] block">
+                  <span className="text-[15px] font-semibold text-ink block">
                     Best Available
                   </span>
-                  <span className="text-[13px] text-[#475569]">
+                  <span className="text-[13px] text-muted-strong">
                     Highest matching video and audio stream
                   </span>
                 </div>
                 <span
                   className={`w-5 h-5 rounded-full flex items-center justify-center border shrink-0 ${
                     !selectedFormatId && qualityPreset === "best"
-                      ? "bg-[#2563eb] border-[#2563eb] text-white"
-                      : "border-[#cbd5e1] bg-white"
+                      ? "bg-accent border-accent text-white"
+                      : "border-border-strong bg-card"
                   }`}
                 >
                   {!selectedFormatId && qualityPreset === "best" ? (
@@ -1598,23 +1598,23 @@ export function StreamWorkbench({
                       }
                     }}
                     className={`w-full flex items-center justify-between gap-3 px-4 py-3 text-left transition-colors duration-150 cursor-pointer ${
-                      selected ? "bg-[#eff6ff]" : "bg-white hover:bg-[#f8fafc]"
+                      selected ? "bg-accent-soft" : "bg-card hover:bg-surface"
                     }`}
                   >
                     <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 min-w-0">
-                      <span className="text-[15px] font-semibold text-[#0f172a] tabular-nums">
+                      <span className="text-[15px] font-semibold text-ink tabular-nums">
                         {resLabel}
                         {fmt.fps && fmt.fps > 30 ? ` ${Math.round(fmt.fps)}fps` : ""}
                       </span>
-                      <span className="text-[13px] text-[#475569] truncate tabular-nums">
+                      <span className="text-[13px] text-muted-strong truncate tabular-nums">
                         {friendlyCodec(fmt.vcodec, fmt.kind)} · {formatSizeOrBitrate(fmt)}
                       </span>
                     </div>
                     <span
                       className={`w-5 h-5 rounded-full flex items-center justify-center border shrink-0 ${
                         selected
-                          ? "bg-[#2563eb] border-[#2563eb] text-white"
-                          : "border-[#cbd5e1] bg-white"
+                          ? "bg-accent border-accent text-white"
+                          : "border-border-strong bg-card"
                       }`}
                     >
                       {selected ? <Check size={12} aria-hidden="true" /> : null}
@@ -1627,7 +1627,7 @@ export function StreamWorkbench({
             <div
               role="tabpanel"
               aria-labelledby="tab-audio"
-              className="divide-y divide-[#e2e8f0] border border-[#e2e8f0] rounded-xl overflow-hidden"
+              className="divide-y divide-border border border-border rounded-xl overflow-hidden"
             >
               {AUDIO_FORMATS.map((fmt) => {
                 const selected = container === fmt.id;
@@ -1638,20 +1638,20 @@ export function StreamWorkbench({
                     aria-pressed={selected}
                     onClick={() => setContainer(fmt.id)}
                     className={`w-full flex items-center justify-between gap-3 px-4 py-3 text-left transition-colors duration-150 cursor-pointer ${
-                      selected ? "bg-[#eff6ff]" : "bg-white hover:bg-[#f8fafc]"
+                      selected ? "bg-accent-soft" : "bg-card hover:bg-surface"
                     }`}
                   >
                     <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 min-w-0">
-                      <span className="text-[15px] font-semibold text-[#0f172a]">
+                      <span className="text-[15px] font-semibold text-ink">
                         {fmt.label}
                       </span>
-                      <span className="text-[13px] text-[#475569]">{fmt.note}</span>
+                      <span className="text-[13px] text-muted-strong">{fmt.note}</span>
                     </div>
                     <span
                       className={`w-5 h-5 rounded-full flex items-center justify-center border shrink-0 ${
                         selected
-                          ? "bg-[#2563eb] border-[#2563eb] text-white"
-                          : "border-[#cbd5e1] bg-white"
+                          ? "bg-accent border-accent text-white"
+                          : "border-border-strong bg-card"
                       }`}
                     >
                       {selected ? <Check size={12} aria-hidden="true" /> : null}
@@ -1664,18 +1664,18 @@ export function StreamWorkbench({
 
           {/* Collapsible Trim & Metadata Drawer (Video & Audio only) */}
           {mediaTab === "video" || mediaTab === "audio" ? (
-            <div className="border-t border-[#e2e8f0] pt-3">
+            <div className="border-t border-border pt-3">
               <button
                 type="button"
                 aria-expanded={optionsOpen}
                 onClick={() => setOptionsOpen((prev) => !prev)}
-                className="w-full flex items-center justify-between py-1.5 text-[15px] font-medium text-[#334155] hover:text-[#0f172a] transition-colors duration-150 cursor-pointer"
+                className="w-full flex items-center justify-between py-1.5 text-[15px] font-medium text-ink-2 hover:text-ink transition-colors duration-150 cursor-pointer"
               >
                 <span>Trim & Metadata</span>
                 <ChevronDown
                   size={17}
                   aria-hidden="true"
-                  className={`text-[#475569] transition-transform duration-150 ${
+                  className={`text-muted-strong transition-transform duration-150 ${
                     optionsOpen ? "rotate-180" : ""
                   }`}
                 />
@@ -1687,7 +1687,7 @@ export function StreamWorkbench({
                     <div>
                       <label
                         htmlFor="clip-start-input"
-                        className="block text-[13px] font-medium text-[#334155] mb-1.5"
+                        className="block text-[13px] font-medium text-ink-2 mb-1.5"
                       >
                         Start time (optional)
                       </label>
@@ -1697,13 +1697,13 @@ export function StreamWorkbench({
                         placeholder="00:00"
                         value={clipStart}
                         onChange={(e) => setClipStart(e.target.value)}
-                        className="w-full min-h-[40px] px-3 rounded-lg border border-[#e2e8f0] bg-white text-sm tabular-nums text-[#0f172a] placeholder:text-[#64748b] focus:outline-none focus:border-[#2563eb]"
+                        className="w-full min-h-[40px] px-3 rounded-lg border border-border bg-card text-sm tabular-nums text-ink placeholder:text-muted focus:outline-none focus:border-accent"
                       />
                     </div>
                     <div>
                       <label
                         htmlFor="clip-end-input"
-                        className="block text-[13px] font-medium text-[#334155] mb-1.5"
+                        className="block text-[13px] font-medium text-ink-2 mb-1.5"
                       >
                         End time (optional)
                       </label>
@@ -1713,7 +1713,7 @@ export function StreamWorkbench({
                         placeholder="01:30"
                         value={clipEnd}
                         onChange={(e) => setClipEnd(e.target.value)}
-                        className="w-full min-h-[40px] px-3 rounded-lg border border-[#e2e8f0] bg-white text-sm tabular-nums text-[#0f172a] placeholder:text-[#64748b] focus:outline-none focus:border-[#2563eb]"
+                        className="w-full min-h-[40px] px-3 rounded-lg border border-border bg-card text-sm tabular-nums text-ink placeholder:text-muted focus:outline-none focus:border-accent"
                       />
                     </div>
                   </div>
@@ -1723,7 +1723,7 @@ export function StreamWorkbench({
                       <div className="sm:col-span-2">
                         <label
                           htmlFor="meta-title-input"
-                          className="block text-[13px] font-medium text-[#334155] mb-1.5"
+                          className="block text-[13px] font-medium text-ink-2 mb-1.5"
                         >
                           Title
                         </label>
@@ -1732,7 +1732,7 @@ export function StreamWorkbench({
                           type="text"
                           value={customTitle}
                           onChange={(e) => setCustomTitle(e.target.value)}
-                          className="w-full min-h-[40px] px-3 rounded-lg border border-[#e2e8f0] bg-white text-sm text-[#0f172a] focus:outline-none focus:border-[#2563eb]"
+                          className="w-full min-h-[40px] px-3 rounded-lg border border-border bg-card text-sm text-ink focus:outline-none focus:border-accent"
                         />
                       </div>
                     ) : null}
@@ -1740,7 +1740,7 @@ export function StreamWorkbench({
                     <div>
                       <label
                         htmlFor="meta-artist-input"
-                        className="block text-[13px] font-medium text-[#334155] mb-1.5"
+                        className="block text-[13px] font-medium text-ink-2 mb-1.5"
                       >
                         Artist
                       </label>
@@ -1749,14 +1749,14 @@ export function StreamWorkbench({
                         type="text"
                         value={customArtist}
                         onChange={(e) => setCustomArtist(e.target.value)}
-                        className="w-full min-h-[40px] px-3 rounded-lg border border-[#e2e8f0] bg-white text-sm text-[#0f172a] focus:outline-none focus:border-[#2563eb]"
+                        className="w-full min-h-[40px] px-3 rounded-lg border border-border bg-card text-sm text-ink focus:outline-none focus:border-accent"
                       />
                     </div>
 
                     <div>
                       <label
                         htmlFor="meta-album-input"
-                        className="block text-[13px] font-medium text-[#334155] mb-1.5"
+                        className="block text-[13px] font-medium text-ink-2 mb-1.5"
                       >
                         Album
                       </label>
@@ -1765,14 +1765,14 @@ export function StreamWorkbench({
                         type="text"
                         value={customAlbum}
                         onChange={(e) => setCustomAlbum(e.target.value)}
-                        className="w-full min-h-[40px] px-3 rounded-lg border border-[#e2e8f0] bg-white text-sm text-[#0f172a] focus:outline-none focus:border-[#2563eb]"
+                        className="w-full min-h-[40px] px-3 rounded-lg border border-border bg-card text-sm text-ink focus:outline-none focus:border-accent"
                       />
                     </div>
 
                     <div>
                       <label
                         htmlFor="meta-year-input"
-                        className="block text-[13px] font-medium text-[#334155] mb-1.5"
+                        className="block text-[13px] font-medium text-ink-2 mb-1.5"
                       >
                         Year
                       </label>
@@ -1781,14 +1781,14 @@ export function StreamWorkbench({
                         type="text"
                         value={customYear}
                         onChange={(e) => setCustomYear(e.target.value)}
-                        className="w-full min-h-[40px] px-3 rounded-lg border border-[#e2e8f0] bg-white text-sm tabular-nums text-[#0f172a] focus:outline-none focus:border-[#2563eb]"
+                        className="w-full min-h-[40px] px-3 rounded-lg border border-border bg-card text-sm tabular-nums text-ink focus:outline-none focus:border-accent"
                       />
                     </div>
 
                     <div>
                       <label
                         htmlFor="meta-genre-input"
-                        className="block text-[13px] font-medium text-[#334155] mb-1.5"
+                        className="block text-[13px] font-medium text-ink-2 mb-1.5"
                       >
                         Genre
                       </label>
@@ -1797,7 +1797,7 @@ export function StreamWorkbench({
                         type="text"
                         value={customGenre}
                         onChange={(e) => setCustomGenre(e.target.value)}
-                        className="w-full min-h-[40px] px-3 rounded-lg border border-[#e2e8f0] bg-white text-sm text-[#0f172a] focus:outline-none focus:border-[#2563eb]"
+                        className="w-full min-h-[40px] px-3 rounded-lg border border-border bg-card text-sm text-ink focus:outline-none focus:border-accent"
                       />
                     </div>
                   </div>
@@ -1806,7 +1806,7 @@ export function StreamWorkbench({
                     <div>
                       <label
                         htmlFor="folder-preset-select"
-                        className="block text-[13px] font-medium text-[#334155] mb-1.5"
+                        className="block text-[13px] font-medium text-ink-2 mb-1.5"
                       >
                         Archive folder layout
                       </label>
@@ -1814,7 +1814,7 @@ export function StreamWorkbench({
                         id="folder-preset-select"
                         value={folderPreset}
                         onChange={(e) => setFolderPreset(e.target.value)}
-                        className="w-full min-h-[40px] px-3 rounded-lg border border-[#e2e8f0] bg-white text-sm text-[#0f172a] focus:outline-none focus:border-[#2563eb]"
+                        className="w-full min-h-[40px] px-3 rounded-lg border border-border bg-card text-sm text-ink focus:outline-none focus:border-accent"
                       >
                         {FOLDER_PRESETS.map((preset) => (
                           <option key={preset.id} value={preset.id}>
@@ -1825,7 +1825,7 @@ export function StreamWorkbench({
                     </div>
                   ) : null}
 
-                  <div className="flex flex-wrap items-center gap-x-5 gap-y-2.5 text-sm text-[#334155]">
+                  <div className="flex flex-wrap items-center gap-x-5 gap-y-2.5 text-sm text-ink-2">
                     <label className="inline-flex items-center gap-2 cursor-pointer">
                       <input
                         type="checkbox"
@@ -1863,16 +1863,16 @@ export function StreamWorkbench({
           ) : null}
 
           {submitError ? (
-            <p role="alert" className="text-sm text-[#b91c1c]">
+            <p role="alert" className="text-sm text-error">
               {submitError}
             </p>
           ) : null}
         </div>
 
         {/* Footer Action Bar */}
-        <div className="px-5 sm:px-6 py-4 bg-[#f8fafc] border-t border-[#e2e8f0] space-y-2">
+        <div className="px-5 sm:px-6 py-4 bg-surface border-t border-border space-y-2">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <span className="text-sm font-medium text-[#334155] truncate tabular-nums">
+            <span className="text-sm font-medium text-ink-2 truncate tabular-nums">
               {isPlaylist
                 ? `${selectedPlaylistItems.length} item(s) · ${summaryLabel}`
                 : summaryLabel}
@@ -1884,7 +1884,7 @@ export function StreamWorkbench({
             <button
               type="submit"
               disabled={isSubmitting || (isPlaylist && selectedPlaylistItems.length === 0)}
-              className="inline-flex items-center justify-center gap-2 min-h-[44px] px-6 rounded-xl bg-[#2563eb] hover:bg-[#1d4ed8] disabled:opacity-55 text-white text-[15px] font-semibold transition-colors duration-150 shrink-0 cursor-pointer disabled:cursor-not-allowed active:translate-y-px"
+              className="inline-flex items-center justify-center gap-2 min-h-[44px] px-6 rounded-xl bg-accent hover:bg-accent-hover disabled:opacity-55 text-white text-[15px] font-semibold transition-colors duration-150 shrink-0 cursor-pointer disabled:cursor-not-allowed active:translate-y-px"
             >
               <ArrowDownToLine size={17} aria-hidden="true" />
               <span>
@@ -1899,10 +1899,10 @@ export function StreamWorkbench({
             </button>
           </div>
 
-          <p className="text-[13px] text-[#475569] sm:text-right">
+          <p className="text-[13px] text-muted-strong sm:text-right">
             {helperMode
               ? "Processed locally on your device — saved straight from your helper."
-              : "Direct one-time download — files are never stored on our servers."}
+              : "Direct download to your device."}
           </p>
         </div>
       </form>

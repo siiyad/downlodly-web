@@ -57,11 +57,16 @@ pub struct SetupSnapshot {
     pub error: Option<String>,
 }
 
+pub const ACTION_CHECK_UPDATES: &str = "[DOWNLODLY_ACTION] CHECK_UPDATES";
+
+type ActionCallback = Arc<dyn Fn(&str) + Send + Sync>;
+
 struct InnerState {
     child: Option<Child>,
     snapshot: SetupSnapshot,
     logs: Vec<String>,
     secret: Option<String>,
+    on_action: Option<ActionCallback>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -97,9 +102,19 @@ impl HelperManager {
                 snapshot: initial,
                 logs: Vec::new(),
                 secret: None,
+                on_action: None,
             }),
             allow_missing_ffmpeg: AtomicBool::new(false),
             busy: AtomicBool::new(false),
+        }
+    }
+
+    pub fn set_action_handler<F>(&self, handler: F)
+    where
+        F: Fn(&str) + Send + Sync + 'static,
+    {
+        if let Ok(mut g) = self.inner.lock() {
+            g.on_action = Some(Arc::new(handler));
         }
     }
 
@@ -347,6 +362,7 @@ impl HelperManager {
             .arg(&resolved_ui)
             .arg("--no-browser")
             .env("PATH", build_augmented_path())
+            .env("DOWNLODLY_DESKTOP_APP", "1")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -365,6 +381,13 @@ impl HelperManager {
             let mgr = Arc::clone(self);
             thread::spawn(move || {
                 for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                    if line.trim() == ACTION_CHECK_UPDATES {
+                        let cb = mgr.inner.lock().ok().and_then(|g| g.on_action.clone());
+                        if let Some(handler) = cb {
+                            handler(ACTION_CHECK_UPDATES);
+                        }
+                        continue;
+                    }
                     mgr.push_log(line);
                 }
             });
@@ -782,8 +805,8 @@ fn resolve_install_source(wheels_dir: Option<&Path>) -> (String, String, bool) {
         }
     }
     (
-        "downlodly-helper>=1.0.3".to_string(),
-        "pypi:downlodly-helper>=1.0.3".to_string(),
+        "downlodly-helper>=1.0.4".to_string(),
+        "pypi:downlodly-helper>=1.0.4".to_string(),
         false,
     )
 }
@@ -979,12 +1002,12 @@ mod tests {
     #[test]
     fn wheel_install_args_reinstall_helper_without_forcing_ytdlp_upgrade() {
         let py = Path::new("/venv/bin/python");
-        let wheel_args = helper_install_args(py, "/wheels/downlodly_helper-1.0.3.whl", true);
+        let wheel_args = helper_install_args(py, "/wheels/downlodly_helper-1.0.4.whl", true);
         assert!(wheel_args.contains(&"--reinstall-package".to_string()));
         assert!(wheel_args.contains(&"downlodly-helper".to_string()));
         assert!(!wheel_args.contains(&"--upgrade".to_string()));
 
-        let pypi_args = helper_install_args(py, "downlodly-helper>=1.0.3", false);
+        let pypi_args = helper_install_args(py, "downlodly-helper>=1.0.4", false);
         assert!(pypi_args.contains(&"--upgrade".to_string()));
     }
 }

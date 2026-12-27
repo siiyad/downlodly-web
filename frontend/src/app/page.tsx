@@ -702,7 +702,7 @@ export default function HomePage() {
       : Boolean(localFile);
 
   return (
-    <div id="top" className="min-h-dvh flex flex-col bg-white text-[#0f172a]">
+    <div id="top" className="min-h-dvh flex flex-col bg-canvas text-ink transition-colors duration-150">
       <TopBar
         historyCount={historyItems.length}
         onOpenHistory={() => setHistoryOpen(true)}
@@ -795,15 +795,14 @@ export default function HomePage() {
         </div>
       </main>
 
-      <footer className="py-5 px-4 text-center border-t border-[#e2e8f0] space-y-1.5">
-        <p className="text-sm font-medium text-[#334155]">Downlodly</p>
-        <p className="text-[13px] text-[#475569] leading-relaxed">
+      <footer className="py-5 px-4 text-center border-t border-border">
+        <p className="text-[12px] text-muted leading-relaxed">
           Free code signing provided by{" "}
           <a
             href="https://signpath.io/"
             target="_blank"
             rel="noopener noreferrer"
-            className="underline decoration-[#cbd5e1] underline-offset-2 text-[#334155] hover:text-[#2563eb] hover:decoration-[#2563eb] transition-colors duration-150"
+            className="underline decoration-border-strong underline-offset-2 text-muted-strong hover:text-accent hover:decoration-accent transition-colors duration-150"
           >
             SignPath.io
           </a>
@@ -812,7 +811,7 @@ export default function HomePage() {
             href="https://signpath.org/"
             target="_blank"
             rel="noopener noreferrer"
-            className="underline decoration-[#cbd5e1] underline-offset-2 text-[#334155] hover:text-[#2563eb] hover:decoration-[#2563eb] transition-colors duration-150"
+            className="underline decoration-border-strong underline-offset-2 text-muted-strong hover:text-accent hover:decoration-accent transition-colors duration-150"
           >
             SignPath Foundation
           </a>

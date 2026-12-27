@@ -13,7 +13,6 @@ import {
   Play,
   RefreshCw,
   Search,
-  Sparkles,
   Tag,
 } from "lucide-react";
 import {
@@ -105,12 +104,12 @@ function SpotifyMark({ size = 14 }: { size?: number }) {
 
 function confidenceTone(score: number): string {
   if (score >= 75) {
-    return "bg-[#f0fdf4] text-[#15803d] border-[#bbf7d0]";
+    return "bg-success-soft text-success-text border-success-border";
   }
   if (score >= 50) {
-    return "bg-[#fffbeb] text-[#b45309] border-[#fde68a]";
+    return "bg-warning-soft text-warning-text border-warning-border";
   }
-  return "bg-[#f8fafc] text-[#475569] border-[#e2e8f0]";
+  return "bg-surface text-muted-strong border-border";
 }
 
 function formatDiff(diff: number | null): string | null {
@@ -465,10 +464,10 @@ export function SpotifyWorkbench({
     const isMatching = state?.status === "matching";
 
     return (
-      <div className="dl-reveal rounded-xl border border-[#e2e8f0] bg-[#f8fafc] p-3 space-y-2.5">
+      <div className="dl-reveal rounded-xl border border-border bg-surface p-3 space-y-2.5">
         <form onSubmit={(e) => handleCustomSearch(e, track)} className="flex gap-1.5">
-          <div className="flex-1 min-w-0 flex items-center rounded-lg border border-[#e2e8f0] bg-white px-2.5 focus-within:border-[#2563eb] focus-within:ring-2 focus-within:ring-blue-500/15">
-            <Search size={14} aria-hidden="true" className="text-[#64748b] shrink-0 mr-2" />
+          <div className="flex-1 min-w-0 flex items-center rounded-lg border border-border bg-card px-2.5 focus-within:border-accent focus-within:ring-2 focus-within:ring-blue-500/15">
+            <Search size={14} aria-hidden="true" className="text-muted shrink-0 mr-2" />
             <input
               id={`spotify-search-${track.id}`}
               name="spotifySearchQuery"
@@ -479,13 +478,13 @@ export function SpotifyWorkbench({
               }
               aria-label={`Search open audio for ${track.title}`}
               placeholder="Refine search query (e.g. Artist Song audio)"
-              className="w-full min-w-0 min-h-[34px] bg-transparent border-0 text-[13px] text-[#0f172a] placeholder:text-[#64748b] outline-none"
+              className="w-full min-w-0 min-h-[34px] bg-transparent border-0 text-[13px] text-ink placeholder:text-muted outline-none"
             />
           </div>
           <button
             type="submit"
             disabled={isMatching || !queryVal.trim()}
-            className="inline-flex items-center justify-center gap-1.5 min-h-[36px] px-3 rounded-lg bg-[#0f172a] hover:bg-[#1e293b] disabled:opacity-50 text-white text-[13px] font-medium transition-colors duration-150 shrink-0 cursor-pointer"
+            className="inline-flex items-center justify-center gap-1.5 min-h-[36px] px-3 rounded-lg bg-active-pill-bg hover:opacity-90 disabled:opacity-50 text-active-pill-fg text-[13px] font-medium transition-colors duration-150 shrink-0 cursor-pointer"
           >
             {isMatching ? (
               <Loader2 size={13} aria-hidden="true" className="animate-spin" />
@@ -497,12 +496,12 @@ export function SpotifyWorkbench({
         </form>
 
         {state?.status === "error" ? (
-          <p className="text-[13px] text-[#b91c1c]">{state.error}</p>
+          <p className="text-[13px] text-error">{state.error}</p>
         ) : null}
 
         {isMatching && (!state || state.candidates.length === 0) ? (
-          <div className="py-3 flex items-center justify-center gap-2 text-[13px] text-[#475569]">
-            <Loader2 size={14} aria-hidden="true" className="animate-spin text-[#2563eb]" />
+          <div className="py-3 flex items-center justify-center gap-2 text-[13px] text-muted-strong">
+            <Loader2 size={14} aria-hidden="true" className="animate-spin text-accent" />
             <span>Searching open audio sources…</span>
           </div>
         ) : state && state.candidates.length > 0 ? (
@@ -522,34 +521,34 @@ export function SpotifyWorkbench({
                   }
                   className={`w-full text-left flex items-center gap-3 p-2 rounded-lg border transition-[border-color,background-color] duration-150 cursor-pointer ${
                     active
-                      ? "bg-white border-[#2563eb] ring-1 ring-blue-500/20"
-                      : "bg-white/80 hover:bg-white border-[#e2e8f0]"
+                      ? "bg-card border-accent ring-1 ring-blue-500/20"
+                      : "bg-surface/80 hover:bg-card border-border"
                   }`}
                 >
-                  <div className="w-12 aspect-video rounded overflow-hidden bg-[#f1f5f9] shrink-0">
+                  <div className="w-12 aspect-video rounded overflow-hidden bg-surface-hover shrink-0">
                     {cand.thumbnail_url ? (
                       <AuthenticatedThumb
                         src={cand.thumbnail_url}
                         alt={cand.title}
                         className="w-full h-full object-cover"
                         fallback={
-                          <div className="w-full h-full flex items-center justify-center text-[#64748b]">
+                          <div className="w-full h-full flex items-center justify-center text-muted">
                             <Music2 size={13} aria-hidden="true" />
                           </div>
                         }
                       />
                     ) : (
-                      <div className="w-full h-full flex items-center justify-center text-[#64748b]">
+                      <div className="w-full h-full flex items-center justify-center text-muted">
                         <Music2 size={13} aria-hidden="true" />
                       </div>
                     )}
                   </div>
 
                   <div className="min-w-0 flex-1 space-y-0.5">
-                    <p className="text-[13px] font-medium text-[#0f172a] truncate">
+                    <p className="text-[13px] font-medium text-ink truncate">
                       {cand.title}
                     </p>
-                    <p className="text-[12px] text-[#475569] truncate tabular-nums">
+                    <p className="text-[12px] text-muted-strong truncate tabular-nums">
                       {cand.uploader}
                       {cand.duration_seconds
                         ? ` · ${formatDuration(cand.duration_seconds)}`
@@ -569,8 +568,8 @@ export function SpotifyWorkbench({
                     <span
                       className={`w-5 h-5 rounded-full inline-flex items-center justify-center border ${
                         active
-                          ? "bg-[#2563eb] border-[#2563eb] text-white"
-                          : "border-[#cbd5e1] bg-white"
+                          ? "bg-accent border-accent text-white"
+                          : "border-border-strong bg-card"
                       }`}
                     >
                       {active ? <Check size={12} aria-hidden="true" /> : null}
@@ -581,7 +580,7 @@ export function SpotifyWorkbench({
             })}
           </div>
         ) : (
-          <p className="text-[13px] text-[#475569] py-2">
+          <p className="text-[13px] text-muted-strong py-2">
             No candidates yet. Try refining the query above and clicking Search.
           </p>
         )}
@@ -602,13 +601,13 @@ export function SpotifyWorkbench({
                 onClick={() => setContainer(fmt.id)}
                 className={`inline-flex items-center gap-1.5 min-h-[36px] px-3.5 rounded-lg text-[13px] font-medium border transition-[background-color,border-color,color] duration-150 cursor-pointer ${
                   active
-                    ? "bg-[#eff6ff] border-[#bfdbfe] text-[#1d4ed8]"
-                    : "bg-white hover:bg-[#f8fafc] border-[#e2e8f0] text-[#334155]"
+                    ? "bg-accent-soft border-accent-border text-accent-text"
+                    : "bg-card hover:bg-surface border-border text-ink-2"
                 }`}
               >
                 <span>{fmt.label}</span>
                 {fmt.lossless ? (
-                  <span className="text-[11px] font-normal text-[#64748b]">lossless</span>
+                  <span className="text-[11px] font-normal text-muted">lossless</span>
                 ) : null}
               </button>
             );
@@ -618,7 +617,7 @@ export function SpotifyWorkbench({
         <div className="flex flex-wrap items-center justify-between gap-3">
           {!selectedFormatMeta.lossless ? (
             <div className="inline-flex flex-wrap items-center gap-1.5">
-              <span className="text-[12px] font-medium text-[#475569] mr-1">Quality</span>
+              <span className="text-[12px] font-medium text-muted-strong mr-1">Quality</span>
               {BITRATES.map((br) => (
                 <button
                   key={br}
@@ -626,8 +625,8 @@ export function SpotifyWorkbench({
                   onClick={() => setAudioBitrate(br)}
                   className={`min-h-[30px] px-2.5 rounded-md text-[12px] font-medium border tabular-nums transition-colors duration-150 cursor-pointer ${
                     audioBitrate === br
-                      ? "bg-[#0f172a] border-[#0f172a] text-white"
-                      : "bg-white hover:bg-[#f8fafc] border-[#e2e8f0] text-[#334155]"
+                      ? "bg-active-pill-bg border-active-pill-bg text-active-pill-fg"
+                      : "bg-card hover:bg-surface border-border text-ink-2"
                   }`}
                 >
                   {br}
@@ -635,19 +634,19 @@ export function SpotifyWorkbench({
               ))}
             </div>
           ) : (
-            <span className="text-[12px] text-[#475569]">
-              Lossless container encoded from matched open audio source
+            <span className="text-[12px] text-muted-strong">
+              Lossless container
             </span>
           )}
 
-          <label className="inline-flex items-center gap-2 text-[13px] text-[#334155] cursor-pointer select-none">
+          <label className="inline-flex items-center gap-2 text-[13px] text-ink-2 cursor-pointer select-none">
             <input
               type="checkbox"
               checked={embedMetadata}
               onChange={(e) => setEmbedMetadata(e.target.checked)}
               className="w-4 h-4 accent-[#15803d] rounded cursor-pointer"
             />
-            <span>Embed Spotify tags &amp; cover art</span>
+            <span>Embed tags &amp; artwork</span>
           </label>
         </div>
       </div>
@@ -669,25 +668,25 @@ export function SpotifyWorkbench({
     return (
       <section
         aria-labelledby="spotify-track-title"
-        className="dl-reveal bg-white border border-[#e2e8f0] rounded-2xl shadow-[0_1px_3px_rgba(15,23,42,0.04)] overflow-hidden"
+        className="dl-reveal bg-card border border-border rounded-2xl shadow-[var(--shadow-card)] overflow-hidden"
       >
         <div className="p-5 sm:p-6 space-y-5">
           {/* Track Hero */}
           <div className="flex flex-col sm:flex-row gap-4 sm:items-center">
-            <div className="relative w-28 h-28 sm:w-32 sm:h-32 rounded-xl overflow-hidden bg-[#f1f5f9] border border-[#e2e8f0] shrink-0 group">
+            <div className="relative w-28 h-28 sm:w-32 sm:h-32 rounded-xl overflow-hidden bg-surface-hover border border-border shrink-0 group">
               {primaryTrack.thumbnail_url ? (
                 <AuthenticatedThumb
                   src={primaryTrack.thumbnail_url}
                   alt={`${primaryTrack.title} cover art`}
                   className="w-full h-full object-cover"
                   fallback={
-                    <div className="w-full h-full flex items-center justify-center text-[#64748b]">
+                    <div className="w-full h-full flex items-center justify-center text-muted">
                       <Disc3 size={28} aria-hidden="true" />
                     </div>
                   }
                 />
               ) : (
-                <div className="w-full h-full flex items-center justify-center text-[#64748b]">
+                <div className="w-full h-full flex items-center justify-center text-muted">
                   <Disc3 size={28} aria-hidden="true" />
                 </div>
               )}
@@ -712,12 +711,12 @@ export function SpotifyWorkbench({
 
             <div className="min-w-0 flex-1 space-y-2">
               <div className="flex flex-wrap items-center gap-2">
-                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[12px] font-semibold bg-[#f0fdf4] text-[#15803d] border border-[#bbf7d0]">
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[12px] font-semibold bg-success-soft text-success border border-success-border">
                   <SpotifyMark size={13} />
                   <span>Spotify Track</span>
                 </span>
                 {primaryTrack.is_explicit ? (
-                  <span className="px-1.5 py-0.5 rounded text-[11px] font-semibold bg-[#f1f5f9] text-[#475569]">
+                  <span className="px-1.5 py-0.5 rounded text-[11px] font-semibold bg-surface-hover text-muted-strong">
                     E
                   </span>
                 ) : null}
@@ -726,14 +725,14 @@ export function SpotifyWorkbench({
               <div>
                 <h2
                   id="spotify-track-title"
-                  className="text-[20px] sm:text-[22px] font-semibold text-[#0f172a] leading-snug break-words"
+                  className="text-[20px] sm:text-[22px] font-semibold text-ink leading-snug break-words"
                 >
                   {customTitle || primaryTrack.title}
                 </h2>
-                <p className="text-[14px] text-[#334155] mt-0.5 truncate">
+                <p className="text-[14px] text-ink-2 mt-0.5 truncate">
                   {customArtist || primaryTrack.artist}
                 </p>
-                <p className="text-[13px] text-[#64748b] mt-0.5 tabular-nums">
+                <p className="text-[13px] text-muted mt-0.5 tabular-nums">
                   {customAlbum || primaryTrack.album}
                   {customYear ? ` · ${customYear}` : ""}
                   {primaryTrack.duration_seconds
@@ -744,13 +743,13 @@ export function SpotifyWorkbench({
 
               {isPreviewing ? (
                 <div className="flex items-center gap-2.5 pt-0.5">
-                  <div className="flex-1 h-1.5 rounded-full bg-[#e2e8f0] overflow-hidden max-w-[200px]">
+                  <div className="flex-1 h-1.5 rounded-full bg-track overflow-hidden max-w-[200px]">
                     <div
                       className="h-full bg-[#1DB954] rounded-full origin-left transition-transform duration-150"
                       style={{ transform: `scaleX(${previewProgress})` }}
                     />
                   </div>
-                  <span className="text-[12px] text-[#15803d] font-medium">30s preview</span>
+                  <span className="text-[12px] text-success font-medium">30s preview</span>
                 </div>
               ) : null}
             </div>
@@ -759,19 +758,18 @@ export function SpotifyWorkbench({
           {/* Matched Open Audio Source */}
           <div className="space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-[#0f172a]">
-                <Sparkles size={14} aria-hidden="true" className="text-[#15803d]" />
-                <span>Matched open audio source</span>
-              </div>
+              <span className="text-[13px] font-semibold text-ink">
+                Audio match
+              </span>
               <button
                 type="button"
                 aria-expanded={isPickerOpen}
                 onClick={() =>
                   setExpandedTrackId(isPickerOpen ? null : primaryTrack.id)
                 }
-                className="inline-flex items-center gap-1 text-[13px] font-medium text-[#2563eb] hover:underline cursor-pointer"
+                className="inline-flex items-center gap-1 text-[13px] font-medium text-accent hover:underline cursor-pointer"
               >
-                <span>{isPickerOpen ? "Hide matches" : "Change match / search"}</span>
+                <span>{isPickerOpen ? "Done" : "Change"}</span>
                 <ChevronDown
                   size={14}
                   aria-hidden="true"
@@ -783,31 +781,31 @@ export function SpotifyWorkbench({
             </div>
 
             {activeCandidate ? (
-              <div className="flex items-center gap-3 rounded-xl border border-[#e2e8f0] bg-[#f8fafc] p-3">
-                <div className="w-16 aspect-video rounded-lg overflow-hidden bg-[#e2e8f0] shrink-0">
+              <div className="flex items-center gap-3 rounded-xl border border-border bg-surface p-3">
+                <div className="w-16 aspect-video rounded-lg overflow-hidden bg-track shrink-0">
                   {activeCandidate.thumbnail_url ? (
                     <AuthenticatedThumb
                       src={activeCandidate.thumbnail_url}
                       alt={activeCandidate.title}
                       className="w-full h-full object-cover"
                       fallback={
-                        <div className="w-full h-full flex items-center justify-center text-[#64748b]">
+                        <div className="w-full h-full flex items-center justify-center text-muted">
                           <Headphones size={16} aria-hidden="true" />
                         </div>
                       }
                     />
                   ) : (
-                    <div className="w-full h-full flex items-center justify-center text-[#64748b]">
+                    <div className="w-full h-full flex items-center justify-center text-muted">
                       <Headphones size={16} aria-hidden="true" />
                     </div>
                   )}
                 </div>
 
                 <div className="min-w-0 flex-1 space-y-1">
-                  <p className="text-[14px] font-medium text-[#0f172a] truncate">
+                  <p className="text-[14px] font-medium text-ink truncate">
                     {activeCandidate.title}
                   </p>
-                  <p className="text-[12px] text-[#475569] truncate tabular-nums">
+                  <p className="text-[12px] text-muted-strong truncate tabular-nums">
                     {activeCandidate.uploader}
                     {activeCandidate.duration_seconds
                       ? ` · ${formatDuration(activeCandidate.duration_seconds)}`
@@ -821,7 +819,7 @@ export function SpotifyWorkbench({
                       {activeCandidate.reasons.map((reason) => (
                         <span
                           key={reason}
-                          className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-white border border-[#e2e8f0] text-[#334155]"
+                          className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-card border border-border text-ink-2"
                         >
                           {reason}
                         </span>
@@ -830,16 +828,16 @@ export function SpotifyWorkbench({
                   ) : null}
                 </div>
 
-                <span
-                  className={`inline-flex items-center px-2.5 py-1 rounded-full text-[12px] font-semibold border tabular-nums shrink-0 ${confidenceTone(
-                    activeCandidate.score,
-                  )}`}
-                >
-                  {activeCandidate.score}% · {activeCandidate.match_label}
-                </span>
+                  <span
+                    className={`inline-flex items-center px-2.5 py-1 rounded-full text-[12px] font-semibold border tabular-nums shrink-0 ${confidenceTone(
+                      activeCandidate.score,
+                    )}`}
+                  >
+                    {activeCandidate.score}% match
+                  </span>
               </div>
             ) : (
-              <div className="rounded-xl border border-[#fde68a] bg-[#fffbeb] px-4 py-3 text-[13px] text-[#92400e]">
+              <div className="rounded-xl border border-warning-border bg-warning-soft px-4 py-3 text-[13px] text-warning-text">
                 No automatic match was found yet. Use the search box below to pick an open audio source.
               </div>
             )}
@@ -847,7 +845,7 @@ export function SpotifyWorkbench({
             {isPickerOpen ? renderCandidateList(primaryTrack) : null}
           </div>
 
-          <hr className="border-[#e2e8f0]" />
+          <hr className="border-border" />
 
           {/* Audio format & tags */}
           {renderFormatControls()}
@@ -857,10 +855,10 @@ export function SpotifyWorkbench({
               type="button"
               aria-expanded={tagsOpen}
               onClick={() => setTagsOpen((prev) => !prev)}
-              className="inline-flex items-center gap-1.5 text-[13px] font-medium text-[#475569] hover:text-[#0f172a] cursor-pointer"
+              className="inline-flex items-center gap-1.5 text-[13px] font-medium text-muted-strong hover:text-ink cursor-pointer"
             >
               <Tag size={14} aria-hidden="true" />
-              <span>Edit embedded tags</span>
+              <span>Edit tags</span>
               <ChevronDown
                 size={14}
                 aria-hidden="true"
@@ -869,50 +867,50 @@ export function SpotifyWorkbench({
             </button>
 
             {tagsOpen ? (
-              <div className="dl-reveal mt-3 grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-xl border border-[#e2e8f0] bg-[#f8fafc] p-3.5">
-                <label className="space-y-1 text-[12px] font-medium text-[#334155] sm:col-span-2">
+              <div className="dl-reveal mt-3 grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-xl border border-border bg-surface p-3.5">
+                <label className="space-y-1 text-[12px] font-medium text-ink-2 sm:col-span-2">
                   <span>Title</span>
                   <input
                     type="text"
                     value={customTitle}
                     onChange={(e) => setCustomTitle(e.target.value)}
-                    className="w-full min-h-[36px] rounded-lg border border-[#e2e8f0] bg-white px-3 text-[13px] font-normal text-[#0f172a] focus:outline-none focus:border-[#2563eb]"
+                    className="w-full min-h-[36px] rounded-lg border border-border bg-card px-3 text-[13px] font-normal text-ink focus:outline-none focus:border-accent"
                   />
                 </label>
-                <label className="space-y-1 text-[12px] font-medium text-[#334155]">
+                <label className="space-y-1 text-[12px] font-medium text-ink-2">
                   <span>Artist</span>
                   <input
                     type="text"
                     value={customArtist}
                     onChange={(e) => setCustomArtist(e.target.value)}
-                    className="w-full min-h-[36px] rounded-lg border border-[#e2e8f0] bg-white px-3 text-[13px] font-normal text-[#0f172a] focus:outline-none focus:border-[#2563eb]"
+                    className="w-full min-h-[36px] rounded-lg border border-border bg-card px-3 text-[13px] font-normal text-ink focus:outline-none focus:border-accent"
                   />
                 </label>
-                <label className="space-y-1 text-[12px] font-medium text-[#334155]">
+                <label className="space-y-1 text-[12px] font-medium text-ink-2">
                   <span>Album</span>
                   <input
                     type="text"
                     value={customAlbum}
                     onChange={(e) => setCustomAlbum(e.target.value)}
-                    className="w-full min-h-[36px] rounded-lg border border-[#e2e8f0] bg-white px-3 text-[13px] font-normal text-[#0f172a] focus:outline-none focus:border-[#2563eb]"
+                    className="w-full min-h-[36px] rounded-lg border border-border bg-card px-3 text-[13px] font-normal text-ink focus:outline-none focus:border-accent"
                   />
                 </label>
-                <label className="space-y-1 text-[12px] font-medium text-[#334155]">
+                <label className="space-y-1 text-[12px] font-medium text-ink-2">
                   <span>Year</span>
                   <input
                     type="text"
                     value={customYear}
                     onChange={(e) => setCustomYear(e.target.value)}
-                    className="w-full min-h-[36px] rounded-lg border border-[#e2e8f0] bg-white px-3 text-[13px] font-normal text-[#0f172a] focus:outline-none focus:border-[#2563eb]"
+                    className="w-full min-h-[36px] rounded-lg border border-border bg-card px-3 text-[13px] font-normal text-ink focus:outline-none focus:border-accent"
                   />
                 </label>
-                <label className="space-y-1 text-[12px] font-medium text-[#334155]">
+                <label className="space-y-1 text-[12px] font-medium text-ink-2">
                   <span>Genre</span>
                   <input
                     type="text"
                     value={customGenre}
                     onChange={(e) => setCustomGenre(e.target.value)}
-                    className="w-full min-h-[36px] rounded-lg border border-[#e2e8f0] bg-white px-3 text-[13px] font-normal text-[#0f172a] focus:outline-none focus:border-[#2563eb]"
+                    className="w-full min-h-[36px] rounded-lg border border-border bg-card px-3 text-[13px] font-normal text-ink focus:outline-none focus:border-accent"
                   />
                 </label>
               </div>
@@ -920,7 +918,7 @@ export function SpotifyWorkbench({
           </div>
 
           {localError || submitError ? (
-            <p role="alert" className="text-[13px] text-[#b91c1c]">
+            <p role="alert" className="text-[13px] text-error">
               {localError || submitError}
             </p>
           ) : null}
@@ -934,7 +932,7 @@ export function SpotifyWorkbench({
                   ? void dispatchJob([{ track: primaryTrack, candidate: activeCandidate }])
                   : undefined
               }
-              className="w-full inline-flex items-center justify-center gap-2 min-h-[46px] px-5 rounded-xl bg-[#2563eb] hover:bg-[#1d4ed8] disabled:opacity-50 text-white text-[15px] font-semibold transition-colors duration-150 cursor-pointer disabled:cursor-not-allowed active:translate-y-px"
+              className="w-full inline-flex items-center justify-center gap-2 min-h-[46px] px-5 rounded-xl bg-accent hover:bg-accent-hover disabled:opacity-50 text-white text-[15px] font-semibold transition-colors duration-150 cursor-pointer disabled:cursor-not-allowed active:translate-y-px"
             >
               {isSubmitting ? (
                 <>
@@ -952,8 +950,8 @@ export function SpotifyWorkbench({
               )}
             </button>
 
-            <p className="text-[12px] text-[#64748b] text-center leading-relaxed">
-              {spotify.source_note}
+            <p className="text-[12px] text-muted text-center">
+              Matched from open audio · save only content you have rights to
             </p>
           </div>
         </div>
@@ -969,42 +967,42 @@ export function SpotifyWorkbench({
   return (
     <section
       aria-labelledby="spotify-collection-title"
-      className="dl-reveal bg-white border border-[#e2e8f0] rounded-2xl shadow-[0_1px_3px_rgba(15,23,42,0.04)] overflow-hidden"
+      className="dl-reveal bg-card border border-border rounded-2xl shadow-[var(--shadow-card)] overflow-hidden"
     >
       <div className="p-5 sm:p-6 space-y-5">
         {/* Collection Header */}
         <div className="flex flex-col sm:flex-row gap-4 sm:items-center">
-          <div className="w-24 h-24 rounded-xl overflow-hidden bg-[#f1f5f9] border border-[#e2e8f0] shrink-0">
+          <div className="w-24 h-24 rounded-xl overflow-hidden bg-surface-hover border border-border shrink-0">
             {spotify.thumbnail_url ? (
               <AuthenticatedThumb
                 src={spotify.thumbnail_url}
                 alt={spotify.title}
                 className="w-full h-full object-cover"
                 fallback={
-                  <div className="w-full h-full flex items-center justify-center text-[#64748b]">
+                  <div className="w-full h-full flex items-center justify-center text-muted">
                     <Disc3 size={24} aria-hidden="true" />
                   </div>
                 }
               />
             ) : (
-              <div className="w-full h-full flex items-center justify-center text-[#64748b]">
+              <div className="w-full h-full flex items-center justify-center text-muted">
                 <Disc3 size={24} aria-hidden="true" />
               </div>
             )}
           </div>
 
           <div className="min-w-0 flex-1 space-y-1.5">
-            <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[12px] font-semibold bg-[#f0fdf4] text-[#15803d] border border-[#bbf7d0]">
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[12px] font-semibold bg-success-soft text-success border border-success-border">
               <SpotifyMark size={13} />
               <span>{spotify.kind === "album" ? "Spotify Album" : "Spotify Playlist"}</span>
             </span>
             <h2
               id="spotify-collection-title"
-              className="text-[20px] font-semibold text-[#0f172a] leading-snug break-words"
+              className="text-[20px] font-semibold text-ink leading-snug break-words"
             >
               {spotify.title}
             </h2>
-            <p className="text-[13px] text-[#475569] tabular-nums">
+            <p className="text-[13px] text-muted-strong tabular-nums">
               {spotify.subtitle}
               {spotify.year ? ` · ${spotify.year}` : ""}
               {` · ${spotify.tracks.length}`}
@@ -1029,11 +1027,11 @@ export function SpotifyWorkbench({
                   allSelected ? new Set() : new Set(spotify.tracks.map((t) => t.id)),
                 )
               }
-              className="font-medium text-[#2563eb] hover:underline cursor-pointer"
+              className="font-medium text-accent hover:underline cursor-pointer"
             >
               {allSelected ? "Deselect all" : "Select all"}
             </button>
-            <span className="text-[#475569] tabular-nums">
+            <span className="text-muted-strong tabular-nums">
               {selectedTracks.length} selected
               {matchedCount > 0 ? ` · ${matchedCount} matched` : ""}
             </span>
@@ -1045,14 +1043,14 @@ export function SpotifyWorkbench({
                 type="button"
                 disabled={isBatchMatching || selectedTracks.length === 0}
                 onClick={() => void matchSelectedAndOptionallyDownload(false)}
-                className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 rounded-lg border border-[#e2e8f0] bg-white hover:bg-[#f8fafc] disabled:opacity-50 text-[13px] font-medium text-[#0f172a] transition-colors duration-150 cursor-pointer"
+                className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 rounded-lg border border-border bg-card hover:bg-surface disabled:opacity-50 text-[13px] font-medium text-ink transition-colors duration-150 cursor-pointer"
               >
                 {isBatchMatching ? (
-                  <Loader2 size={14} aria-hidden="true" className="animate-spin text-[#2563eb]" />
+                  <Loader2 size={14} aria-hidden="true" className="animate-spin text-accent" />
                 ) : (
-                  <Sparkles size={14} aria-hidden="true" className="text-[#15803d]" />
+                  <Search size={14} aria-hidden="true" className="text-muted-strong" />
                 )}
-                <span>Match tracks</span>
+                <span>Find matches</span>
               </button>
             ) : null}
 
@@ -1060,18 +1058,14 @@ export function SpotifyWorkbench({
               type="button"
               disabled={isSubmitting || isBatchMatching || selectedTracks.length === 0}
               onClick={() => void matchSelectedAndOptionallyDownload(true)}
-              className="inline-flex items-center gap-2 min-h-[38px] px-4 rounded-lg bg-[#2563eb] hover:bg-[#1d4ed8] disabled:opacity-50 text-white text-[13px] font-semibold transition-colors duration-150 cursor-pointer"
+              className="inline-flex items-center gap-2 min-h-[38px] px-4 rounded-lg bg-accent hover:bg-accent-hover disabled:opacity-50 text-white text-[13px] font-semibold transition-colors duration-150 cursor-pointer"
             >
               {isSubmitting || isBatchMatching ? (
                 <Loader2 size={14} aria-hidden="true" className="animate-spin" />
               ) : (
                 <Archive size={14} aria-hidden="true" />
               )}
-              <span>
-                {missingMatchCount > 0
-                  ? `Match & Download ZIP (${selectedTracks.length})`
-                  : `Download ZIP (${selectedTracks.length})`}
-              </span>
+              <span>Download ZIP ({selectedTracks.length})</span>
             </button>
           </div>
         </div>
@@ -1079,13 +1073,13 @@ export function SpotifyWorkbench({
         {/* Live Match Progress */}
         {isBatchMatching && batchProgress ? (
           <div className="space-y-1.5">
-            <div className="flex items-center justify-between text-[12px] text-[#334155] tabular-nums">
+            <div className="flex items-center justify-between text-[12px] text-ink-2 tabular-nums">
               <span>Matching selected tracks to open audio sources…</span>
               <span>
                 {batchProgress.done}/{batchProgress.total}
               </span>
             </div>
-            <div className="w-full h-1.5 rounded-full bg-[#e2e8f0] overflow-hidden">
+            <div className="w-full h-1.5 rounded-full bg-track overflow-hidden">
               <div
                 className="dl-progress-fill bg-[#1DB954]"
                 style={{
@@ -1097,13 +1091,13 @@ export function SpotifyWorkbench({
         ) : null}
 
         {localError || submitError ? (
-          <p role="alert" className="text-[13px] text-[#b91c1c]">
+          <p role="alert" className="text-[13px] text-error">
             {localError || submitError}
           </p>
         ) : null}
 
         {/* Tracklist */}
-        <div className="divide-y divide-[#e2e8f0] rounded-xl border border-[#e2e8f0] max-h-[440px] overflow-y-auto">
+        <div className="divide-y divide-border rounded-xl border border-border max-h-[440px] overflow-y-auto">
           {spotify.tracks.map((track) => {
             const checked = selectedIds.has(track.id);
             const state = trackMatches[track.id];
@@ -1116,7 +1110,7 @@ export function SpotifyWorkbench({
             const isPreviewLoading = previewLoadingId === track.id;
 
             return (
-              <div key={track.id} className="p-3 space-y-2.5 bg-white">
+              <div key={track.id} className="p-3 space-y-2.5 bg-card">
                 <div className="flex items-center gap-3">
                   <input
                     type="checkbox"
@@ -1133,7 +1127,7 @@ export function SpotifyWorkbench({
                     className="w-4 h-4 accent-[#2563eb] rounded shrink-0 cursor-pointer"
                   />
 
-                  <span className="w-5 text-[12px] text-[#64748b] text-right tabular-nums shrink-0">
+                  <span className="w-5 text-[12px] text-muted text-right tabular-nums shrink-0">
                     {track.index}
                   </span>
 
@@ -1145,7 +1139,7 @@ export function SpotifyWorkbench({
                       className={`w-7 h-7 rounded-full flex items-center justify-center shrink-0 transition-colors duration-150 cursor-pointer ${
                         isPreviewing
                           ? "bg-[#1DB954] text-white"
-                          : "bg-[#f1f5f9] hover:bg-[#e2e8f0] text-[#334155]"
+                          : "bg-surface-hover hover:bg-track text-ink-2"
                       }`}
                     >
                       {isPreviewLoading ? (
@@ -1160,16 +1154,16 @@ export function SpotifyWorkbench({
 
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-1.5 min-w-0">
-                      <p className="text-[13px] font-medium text-[#0f172a] truncate">
+                      <p className="text-[13px] font-medium text-ink truncate">
                         {track.title}
                       </p>
                       {track.is_explicit ? (
-                        <span className="px-1 rounded text-[10px] font-semibold bg-[#f1f5f9] text-[#475569] shrink-0">
+                        <span className="px-1 rounded text-[10px] font-semibold bg-surface-hover text-muted-strong shrink-0">
                           E
                         </span>
                       ) : null}
                     </div>
-                    <p className="text-[12px] text-[#64748b] truncate tabular-nums">
+                    <p className="text-[12px] text-muted truncate tabular-nums">
                       {track.artist}
                       {track.duration_seconds ? ` · ${formatDuration(track.duration_seconds)}` : ""}
                     </p>
@@ -1177,7 +1171,7 @@ export function SpotifyWorkbench({
 
                   <div className="flex items-center gap-2 shrink-0">
                     {state?.status === "matching" ? (
-                      <Loader2 size={14} aria-hidden="true" className="animate-spin text-[#2563eb]" />
+                      <Loader2 size={14} aria-hidden="true" className="animate-spin text-accent" />
                     ) : activeCandidate ? (
                       <span
                         className={`hidden sm:inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold border tabular-nums ${confidenceTone(
@@ -1187,7 +1181,7 @@ export function SpotifyWorkbench({
                         {activeCandidate.score}%
                       </span>
                     ) : state?.status === "empty" || state?.status === "error" ? (
-                      <span className="text-[11px] font-medium text-[#b91c1c]">No match</span>
+                      <span className="text-[11px] font-medium text-error">No match</span>
                     ) : null}
 
                     <button
@@ -1202,7 +1196,7 @@ export function SpotifyWorkbench({
                           }
                         }
                       }}
-                      className="inline-flex items-center gap-1 min-h-[28px] px-2.5 rounded-md border border-[#e2e8f0] bg-white hover:bg-[#f8fafc] text-[12px] font-medium text-[#334155] cursor-pointer"
+                      className="inline-flex items-center gap-1 min-h-[28px] px-2.5 rounded-md border border-border bg-card hover:bg-surface text-[12px] font-medium text-ink-2 cursor-pointer"
                     >
                       <span>{expanded ? "Close" : activeCandidate ? "Swap" : "Match"}</span>
                     </button>
@@ -1215,8 +1209,8 @@ export function SpotifyWorkbench({
           })}
         </div>
 
-        <p className="text-[12px] text-[#64748b] text-center leading-relaxed">
-          {spotify.source_note}
+        <p className="text-[12px] text-muted text-center">
+          Matched from open audio · save only content you have rights to
         </p>
       </div>
     </section>

@@ -308,6 +308,21 @@ pub fn run() {
             }
             tray_builder.build(app)?;
 
+            let app_for_action = app.handle().clone();
+            let mgr_for_action = Arc::clone(&helper_manager);
+            let updater_for_action = Arc::clone(&update_coordinator);
+            helper_manager.set_action_handler(move |action| {
+                if action == crate::helper_manager::ACTION_CHECK_UPDATES {
+                    spawn_update_check(
+                        app_for_action.clone(),
+                        Arc::clone(&mgr_for_action),
+                        Arc::clone(&updater_for_action),
+                        true,
+                        spawn_bootstrap,
+                    );
+                }
+            });
+
             spawn_bootstrap(app.handle().clone(), Arc::clone(&helper_manager));
             spawn_update_check(
                 app.handle().clone(),

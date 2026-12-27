@@ -264,26 +264,26 @@ function LocalDropzone({
         onDragOver={handleDragOver}
         onDragLeave={handleDragLeave}
         onDrop={handleDrop}
-        className={`dl-reveal bg-white border rounded-2xl p-4 sm:p-5 shadow-[0_2px_12px_-2px_rgba(15,23,42,0.06),0_1px_2px_rgba(15,23,42,0.04)] transition-colors duration-150 ${
-          isDragging ? "border-[#2563eb] ring-2 ring-blue-500/20" : "border-[#e2e8f0]"
+        className={`dl-reveal bg-card border rounded-2xl p-4 sm:p-5 shadow-[0_2px_12px_-2px_rgba(15,23,42,0.06),0_1px_2px_rgba(15,23,42,0.04)] transition-colors duration-150 ${
+          isDragging ? "border-accent ring-2 ring-blue-500/20" : "border-border"
         }`}
       >
         <div
           className={`rounded-xl border-2 border-dashed px-5 py-8 sm:py-10 text-center space-y-4 transition-colors duration-150 ${
             isDragging
-              ? "border-[#2563eb] bg-[#eff6ff]/70"
-              : "border-[#cbd5e1] bg-[#f8fafc]/60"
+              ? "border-accent bg-accent-soft"
+              : "border-border-strong bg-surface"
           }`}
         >
-          <div className="w-11 h-11 rounded-xl bg-white border border-[#e2e8f0] shadow-xs flex items-center justify-center mx-auto text-[#2563eb]">
+          <div className="w-11 h-11 rounded-xl bg-card border border-border shadow-xs flex items-center justify-center mx-auto text-accent">
             <Upload size={20} aria-hidden="true" />
           </div>
 
           <div className="space-y-1.5">
-            <p className="text-base sm:text-[17px] font-semibold text-[#0f172a]">
+            <p className="text-base sm:text-[17px] font-semibold text-ink">
               Drop any video, audio, or image file here
             </p>
-            <p className="text-sm text-[#475569] max-w-md mx-auto leading-relaxed">
+            <p className="text-sm text-muted-strong max-w-md mx-auto leading-relaxed">
               Convert PNG, JPG & WebP, extract MP3 / WAV / M4A, or trim & compress MP4.
             </p>
           </div>
@@ -292,7 +292,7 @@ function LocalDropzone({
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
-              className="inline-flex items-center justify-center gap-2 min-h-[44px] px-6 rounded-lg bg-[#2563eb] hover:bg-[#1d4ed8] text-white text-[15px] font-semibold transition-colors duration-150 cursor-pointer active:translate-y-px"
+              className="inline-flex items-center justify-center gap-2 min-h-[44px] px-6 rounded-lg bg-accent hover:bg-accent-hover text-white text-[15px] font-semibold transition-colors duration-150 cursor-pointer active:translate-y-px"
             >
               <Upload size={16} aria-hidden="true" />
               <span>Choose file</span>
@@ -300,7 +300,7 @@ function LocalDropzone({
           </div>
         </div>
 
-        <p className="text-center text-[13px] text-[#475569] pt-3">
+        <p className="text-center text-[13px] text-muted-strong pt-3">
           Processed locally in your browser — files never leave your device.
         </p>
       </div>
@@ -446,7 +446,7 @@ function LocalImageStudio({
   return (
     <section
       aria-labelledby="local-image-title"
-      className="dl-reveal bg-white border border-[#e2e8f0] rounded-2xl shadow-[0_1px_3px_rgba(15,23,42,0.04)] overflow-hidden"
+      className="dl-reveal bg-card border border-border rounded-2xl shadow-[var(--shadow-card)] overflow-hidden"
     >
       <input
         ref={fileInputRef}
@@ -457,9 +457,9 @@ function LocalImageStudio({
         className="sr-only"
       />
 
-      <div className="p-5 sm:p-6 border-b border-[#e2e8f0]">
+      <div className="p-5 sm:p-6 border-b border-border">
         <div className="flex flex-col sm:flex-row gap-4 items-start">
-          <div className="relative w-full sm:w-44 h-40 sm:h-32 p-1.5 rounded-lg overflow-hidden bg-[#f8fafc] border border-[#e2e8f0] shrink-0 flex items-center justify-center">
+          <div className="relative w-full sm:w-44 h-40 sm:h-32 p-1.5 rounded-lg overflow-hidden bg-surface border border-border shrink-0 flex items-center justify-center">
             {imageMeta?.previewUrl ? (
               // eslint-disable-next-line @next/next/no-img-element
               <img
@@ -475,17 +475,17 @@ function LocalImageStudio({
           <div className="flex-1 min-w-0 space-y-2 w-full">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[13px] font-medium bg-[#f8fafc] border border-[#e2e8f0] text-[#334155]">
+                <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[13px] font-medium bg-surface border border-border text-ink-2">
                   Image
                 </span>
-                <span className="text-sm text-[#475569]">This device</span>
+                <span className="text-sm text-muted-strong">This device</span>
               </div>
 
               <div className="flex items-center gap-2">
                 <button
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
-                  className="text-[13px] font-medium text-[#2563eb] hover:underline cursor-pointer"
+                  className="text-[13px] font-medium text-accent hover:underline cursor-pointer"
                 >
                   Replace
                 </button>
@@ -495,7 +495,7 @@ function LocalImageStudio({
                 <button
                   type="button"
                   onClick={() => onSelectFile(null)}
-                  className="text-[13px] font-medium text-[#475569] hover:text-[#0f172a] hover:underline cursor-pointer"
+                  className="text-[13px] font-medium text-muted-strong hover:text-ink hover:underline cursor-pointer"
                 >
                   Clear
                 </button>
@@ -504,12 +504,12 @@ function LocalImageStudio({
 
             <h2
               id="local-image-title"
-              className="text-[17px] sm:text-[19px] font-semibold text-[#0f172a] leading-snug break-words"
+              className="text-[17px] sm:text-[19px] font-semibold text-ink leading-snug break-words"
             >
               {file.name}
             </h2>
 
-            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-sm text-[#475569] tabular-nums">
+            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-sm text-muted-strong tabular-nums">
               {imageMeta ? (
                 <>
                   <span>
@@ -529,10 +529,10 @@ function LocalImageStudio({
       <div className="p-5 sm:p-6 space-y-5">
         {/* Output format selector */}
         <div className="space-y-2">
-          <span className="block text-sm font-semibold text-[#334155]">
+          <span className="block text-sm font-semibold text-ink-2">
             Output format
           </span>
-          <div className="divide-y divide-[#e2e8f0] border border-[#e2e8f0] rounded-xl overflow-hidden">
+          <div className="divide-y divide-border border border-border rounded-xl overflow-hidden">
             {IMAGE_FORMATS.map((fmt) => {
               const selected = imageFormat === fmt.id;
               return (
@@ -545,20 +545,20 @@ function LocalImageStudio({
                     setImageSavedName(null);
                   }}
                   className={`w-full flex items-center justify-between gap-3 px-4 py-3 text-left transition-colors duration-150 cursor-pointer ${
-                    selected ? "bg-[#eff6ff]" : "bg-white hover:bg-[#f8fafc]"
+                    selected ? "bg-accent-soft" : "bg-card hover:bg-surface"
                   }`}
                 >
                   <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 min-w-0">
-                    <span className="text-[15px] font-semibold text-[#0f172a]">
+                    <span className="text-[15px] font-semibold text-ink">
                       {fmt.label}
                     </span>
-                    <span className="text-[13px] text-[#475569]">{fmt.note}</span>
+                    <span className="text-[13px] text-muted-strong">{fmt.note}</span>
                   </div>
                   <span
                     className={`w-5 h-5 rounded-full flex items-center justify-center border shrink-0 ${
                       selected
-                        ? "bg-[#2563eb] border-[#2563eb] text-white"
-                        : "border-[#cbd5e1] bg-white"
+                        ? "bg-accent border-accent text-white"
+                        : "border-border-strong bg-card"
                     }`}
                   >
                     {selected ? <Check size={12} aria-hidden="true" /> : null}
@@ -575,11 +575,11 @@ function LocalImageStudio({
             <div className="flex items-center justify-between gap-2">
               <label
                 htmlFor="local-image-quality-slider"
-                className="text-sm font-medium text-[#334155]"
+                className="text-sm font-medium text-ink-2"
               >
                 Quality
               </label>
-              <span className="text-sm font-semibold text-[#0f172a] tabular-nums">
+              <span className="text-sm font-semibold text-ink tabular-nums">
                 {imageQuality}%
               </span>
             </div>
@@ -596,7 +596,7 @@ function LocalImageStudio({
               }}
               className="w-full accent-[#2563eb] cursor-pointer"
             />
-            <div className="flex justify-between text-[13px] text-[#475569] tabular-nums">
+            <div className="flex justify-between text-[13px] text-muted-strong tabular-nums">
               <span>60%</span>
               <span>80%</span>
               <span>100%</span>
@@ -606,7 +606,7 @@ function LocalImageStudio({
 
         {/* Max-width resize */}
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="text-sm font-medium text-[#334155]">Max width</span>
+          <span className="text-sm font-medium text-ink-2">Max width</span>
           <div
             className="flex flex-wrap items-center gap-1.5"
             role="group"
@@ -625,8 +625,8 @@ function LocalImageStudio({
                   }}
                   className={`min-h-[34px] px-3 rounded-lg text-[13px] font-medium tabular-nums border transition-colors duration-150 cursor-pointer ${
                     selected
-                      ? "bg-[#eff6ff] border-[#2563eb] text-[#1d4ed8]"
-                      : "bg-white border-[#e2e8f0] text-[#334155] hover:bg-[#f8fafc] hover:text-[#0f172a]"
+                      ? "bg-accent-soft border-accent text-accent-text"
+                      : "bg-card border-border text-ink-2 hover:bg-surface hover:text-ink"
                   }`}
                 >
                   {preset.label}
@@ -637,11 +637,11 @@ function LocalImageStudio({
         </div>
 
         {/* Original vs Output size preview */}
-        <div className="rounded-xl border border-[#e2e8f0] bg-[#f8fafc] px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-sm">
-          <div className="flex flex-wrap items-center gap-2 text-[#475569] tabular-nums">
+        <div className="rounded-xl border border-border bg-surface px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-sm">
+          <div className="flex flex-wrap items-center gap-2 text-muted-strong tabular-nums">
             <span>Original: {formatBytes(file.size)}</span>
             <span aria-hidden="true">→</span>
-            <span className="font-semibold text-[#0f172a]">
+            <span className="font-semibold text-ink">
               Output:{" "}
               {isConvertingImage || !imageResult
                 ? "Calculating..."
@@ -651,8 +651,8 @@ function LocalImageStudio({
               <span
                 className={`inline-flex items-center px-2 py-0.5 rounded text-[13px] font-medium ${
                   isSmaller
-                    ? "bg-[#f0fdf4] text-[#15803d] border border-[#bbf7d0]"
-                    : "bg-white text-[#334155] border border-[#e2e8f0]"
+                    ? "bg-success-soft text-success border border-success-border"
+                    : "bg-card text-ink-2 border border-border"
                 }`}
               >
                 {deltaLabel}
@@ -661,7 +661,7 @@ function LocalImageStudio({
           </div>
 
           {activeResizeLabel ? (
-            <span className="text-[#475569] tabular-nums">
+            <span className="text-muted-strong tabular-nums">
               {activeResizeLabel}
             </span>
           ) : null}
@@ -673,9 +673,9 @@ function LocalImageStudio({
       </div>
 
       {/* Footer Action Bar */}
-      <div className="px-5 sm:px-6 py-4 bg-[#f8fafc] border-t border-[#e2e8f0] space-y-2">
+      <div className="px-5 sm:px-6 py-4 bg-surface border-t border-border space-y-2">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <span className="text-sm font-medium text-[#334155] truncate tabular-nums">
+          <span className="text-sm font-medium text-ink-2 truncate tabular-nums">
             {imageSavedName
               ? `Saved ${imageSavedName}`
               : `${imageFormat.toUpperCase()}${
@@ -689,7 +689,7 @@ function LocalImageStudio({
             type="button"
             disabled={isConvertingImage || !imageResult}
             onClick={handleSaveConvertedImage}
-            className="inline-flex items-center justify-center gap-2 min-h-[44px] px-6 rounded-xl bg-[#2563eb] hover:bg-[#1d4ed8] disabled:opacity-55 text-white text-[15px] font-semibold transition-colors duration-150 shrink-0 cursor-pointer disabled:cursor-not-allowed active:translate-y-px"
+            className="inline-flex items-center justify-center gap-2 min-h-[44px] px-6 rounded-xl bg-accent hover:bg-accent-hover disabled:opacity-55 text-white text-[15px] font-semibold transition-colors duration-150 shrink-0 cursor-pointer disabled:cursor-not-allowed active:translate-y-px"
           >
             {isConvertingImage ? (
               <Loader2 size={17} aria-hidden="true" className="animate-spin" />
@@ -700,7 +700,7 @@ function LocalImageStudio({
           </button>
         </div>
 
-        <p className="text-[13px] text-[#475569] sm:text-right">
+        <p className="text-[13px] text-muted-strong sm:text-right">
           Processed locally in your browser — files never leave your device.
         </p>
       </div>
@@ -904,18 +904,18 @@ function LocalMediaStudio({
           : "Processing";
 
     const badgeClasses = completed
-      ? "bg-[#f0fdf4] text-[#15803d] border-[#bbf7d0]"
+      ? "bg-success-soft text-success border-success-border"
       : failed
-        ? "bg-[#fef2f2] text-[#b91c1c] border-[#fecaca]"
+        ? "bg-error-soft text-error border-error-border"
         : cancelled
-          ? "bg-[#f8fafc] text-[#475569] border-[#e2e8f0]"
-          : "bg-[#eff6ff] text-[#1d4ed8] border-[#bfdbfe]";
+          ? "bg-surface text-muted-strong border-border"
+          : "bg-accent-soft text-accent-text border-accent-border";
 
     return (
       <section
         aria-live="polite"
         aria-labelledby="local-media-progress-title"
-        className="dl-reveal bg-white border border-[#e2e8f0] rounded-2xl shadow-[0_1px_3px_rgba(15,23,42,0.04)] overflow-hidden"
+        className="dl-reveal bg-card border border-border rounded-2xl shadow-[var(--shadow-card)] overflow-hidden"
       >
         {hiddenFileInput}
         <div className="p-5 sm:p-6 space-y-5">
@@ -923,11 +923,11 @@ function LocalMediaStudio({
             <div className="min-w-0 space-y-1.5">
               <h2
                 id="local-media-progress-title"
-                className="text-[17px] sm:text-[19px] font-semibold text-[#0f172a] break-words leading-snug"
+                className="text-[17px] sm:text-[19px] font-semibold text-ink break-words leading-snug"
               >
                 {mediaResult?.filename || file.name}
               </h2>
-              <p className="text-sm text-[#475569] tabular-nums">
+              <p className="text-sm text-muted-strong tabular-nums">
                 {targetExt}
                 {mediaMode === "audio" && audioFormat !== "wav"
                   ? ` · ${audioBitrate}`
@@ -947,7 +947,7 @@ function LocalMediaStudio({
 
           <div className="space-y-2.5">
             <div
-              className="w-full h-2.5 rounded-full bg-[#e2e8f0] overflow-hidden"
+              className="w-full h-2.5 rounded-full bg-track overflow-hidden"
               role="progressbar"
               aria-valuenow={mediaProgress}
               aria-valuemin={0}
@@ -971,7 +971,7 @@ function LocalMediaStudio({
               )}
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-[#334155]">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-ink-2">
               <span>
                 {processing
                   ? mediaStage || "Processing locally in your browser..."
@@ -990,7 +990,7 @@ function LocalMediaStudio({
           {failed && mediaError ? (
             <div
               role="alert"
-              className="rounded-xl border border-[#fecaca] bg-[#fef2f2] px-4 py-3 text-sm text-[#991b1b]"
+              className="rounded-xl border border-error-border bg-error-soft px-4 py-3 text-sm text-error-text"
             >
               {mediaError}
             </div>
@@ -1003,7 +1003,7 @@ function LocalMediaStudio({
                 onClick={() =>
                   triggerBlobDownload(mediaResult.blob, mediaResult.filename)
                 }
-                className="inline-flex items-center justify-center gap-2 min-h-[42px] px-4 rounded-xl bg-[#2563eb] hover:bg-[#1d4ed8] text-white text-sm font-semibold transition-colors duration-150 cursor-pointer"
+                className="inline-flex items-center justify-center gap-2 min-h-[42px] px-4 rounded-xl bg-accent hover:bg-accent-hover text-white text-sm font-semibold transition-colors duration-150 cursor-pointer"
               >
                 <ArrowDownToLine size={16} aria-hidden="true" />
                 <span>Save File Again</span>
@@ -1017,7 +1017,7 @@ function LocalMediaStudio({
                 <button
                   type="button"
                   onClick={handleCancelMediaConvert}
-                  className="inline-flex items-center gap-1.5 min-h-[38px] px-4 rounded-lg border border-[#e2e8f0] bg-white hover:bg-[#f8fafc] text-sm font-medium text-[#334155] transition-colors duration-150 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 min-h-[38px] px-4 rounded-lg border border-border bg-card hover:bg-surface text-sm font-medium text-ink-2 transition-colors duration-150 cursor-pointer"
                 >
                   <Ban size={15} aria-hidden="true" />
                   <span>Cancel</span>
@@ -1030,7 +1030,7 @@ function LocalMediaStudio({
                       setMediaStatus("idle");
                       setMediaError(null);
                     }}
-                    className="inline-flex items-center gap-1.5 min-h-[40px] px-4 rounded-lg border border-[#e2e8f0] bg-white hover:bg-[#f8fafc] text-sm font-medium text-[#0f172a] transition-colors duration-150 cursor-pointer"
+                    className="inline-flex items-center gap-1.5 min-h-[40px] px-4 rounded-lg border border-border bg-card hover:bg-surface text-sm font-medium text-ink transition-colors duration-150 cursor-pointer"
                   >
                     <RotateCcw size={15} aria-hidden="true" />
                     <span>Back to options</span>
@@ -1038,7 +1038,7 @@ function LocalMediaStudio({
                   <button
                     type="button"
                     onClick={handleClearFile}
-                    className="inline-flex items-center gap-1.5 min-h-[40px] px-4 rounded-lg border border-[#e2e8f0] bg-white hover:bg-[#f8fafc] text-sm font-medium text-[#334155] hover:text-[#0f172a] transition-colors duration-150 cursor-pointer"
+                    className="inline-flex items-center gap-1.5 min-h-[40px] px-4 rounded-lg border border-border bg-card hover:bg-surface text-sm font-medium text-ink-2 hover:text-ink transition-colors duration-150 cursor-pointer"
                   >
                     <span>Convert another</span>
                   </button>
@@ -1047,7 +1047,7 @@ function LocalMediaStudio({
             </div>
           </div>
 
-          <p className="text-[13px] text-[#475569] pt-1">
+          <p className="text-[13px] text-muted-strong pt-1">
             Processed locally in your browser — files never leave your device.
           </p>
         </div>
@@ -1073,13 +1073,13 @@ function LocalMediaStudio({
   return (
     <section
       aria-labelledby="local-media-title"
-      className="dl-reveal bg-white border border-[#e2e8f0] rounded-2xl shadow-[0_1px_3px_rgba(15,23,42,0.04)] overflow-hidden"
+      className="dl-reveal bg-card border border-border rounded-2xl shadow-[var(--shadow-card)] overflow-hidden"
     >
       {hiddenFileInput}
 
-      <div className="p-5 sm:p-6 border-b border-[#e2e8f0]">
+      <div className="p-5 sm:p-6 border-b border-border">
         <div className="flex flex-col sm:flex-row gap-4 items-start">
-          <div className="relative w-full sm:w-44 aspect-video rounded-lg overflow-hidden bg-[#f8fafc] border border-[#e2e8f0] shrink-0 flex items-center justify-center">
+          <div className="relative w-full sm:w-44 aspect-video rounded-lg overflow-hidden bg-surface border border-border shrink-0 flex items-center justify-center">
             {isVideoFile ? (
               <Film size={24} aria-hidden="true" className="text-[#94a3b8]" />
             ) : (
@@ -1095,17 +1095,17 @@ function LocalMediaStudio({
           <div className="flex-1 min-w-0 space-y-2 w-full">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[13px] font-medium bg-[#f8fafc] border border-[#e2e8f0] text-[#334155]">
+                <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[13px] font-medium bg-surface border border-border text-ink-2">
                   {isVideoFile ? "Video" : "Audio"}
                 </span>
-                <span className="text-sm text-[#475569]">This device</span>
+                <span className="text-sm text-muted-strong">This device</span>
               </div>
 
               <div className="flex items-center gap-2">
                 <button
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
-                  className="text-[13px] font-medium text-[#2563eb] hover:underline cursor-pointer"
+                  className="text-[13px] font-medium text-accent hover:underline cursor-pointer"
                 >
                   Replace
                 </button>
@@ -1115,7 +1115,7 @@ function LocalMediaStudio({
                 <button
                   type="button"
                   onClick={handleClearFile}
-                  className="text-[13px] font-medium text-[#475569] hover:text-[#0f172a] hover:underline cursor-pointer"
+                  className="text-[13px] font-medium text-muted-strong hover:text-ink hover:underline cursor-pointer"
                 >
                   Clear
                 </button>
@@ -1124,12 +1124,12 @@ function LocalMediaStudio({
 
             <h2
               id="local-media-title"
-              className="text-[17px] sm:text-[19px] font-semibold text-[#0f172a] leading-snug break-words"
+              className="text-[17px] sm:text-[19px] font-semibold text-ink leading-snug break-words"
             >
               {file.name}
             </h2>
 
-            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-sm text-[#475569] tabular-nums">
+            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-sm text-muted-strong tabular-nums">
               {mediaMeta?.width && mediaMeta?.height ? (
                 <>
                   <span>
@@ -1158,7 +1158,7 @@ function LocalMediaStudio({
               <div
                 role="tablist"
                 aria-label="Local conversion mode"
-                className="inline-grid grid-cols-2 p-1 rounded-xl bg-[#f8fafc] border border-[#e2e8f0]"
+                className="inline-grid grid-cols-2 p-1 rounded-xl bg-surface border border-border"
               >
                 <button
                   type="button"
@@ -1168,8 +1168,8 @@ function LocalMediaStudio({
                   onKeyDown={handleTabKeyDown}
                   className={`inline-flex items-center justify-center gap-1.5 min-h-[34px] px-3.5 rounded-lg text-sm font-medium transition-[background-color,color,box-shadow] duration-150 cursor-pointer ${
                     mediaMode === "video"
-                      ? "bg-white text-[#0f172a] shadow-xs"
-                      : "text-[#475569] hover:text-[#0f172a]"
+                      ? "bg-card text-ink shadow-xs"
+                      : "text-muted-strong hover:text-ink"
                   }`}
                 >
                   <Film size={15} aria-hidden="true" />
@@ -1183,8 +1183,8 @@ function LocalMediaStudio({
                   onKeyDown={handleTabKeyDown}
                   className={`inline-flex items-center justify-center gap-1.5 min-h-[34px] px-3.5 rounded-lg text-sm font-medium transition-[background-color,color,box-shadow] duration-150 cursor-pointer ${
                     mediaMode === "audio"
-                      ? "bg-white text-[#0f172a] shadow-xs"
-                      : "text-[#475569] hover:text-[#0f172a]"
+                      ? "bg-card text-ink shadow-xs"
+                      : "text-muted-strong hover:text-ink"
                   }`}
                 >
                   <Headphones size={15} aria-hidden="true" />
@@ -1192,7 +1192,7 @@ function LocalMediaStudio({
                 </button>
               </div>
             ) : (
-              <span className="text-sm font-semibold text-[#334155]">
+              <span className="text-sm font-semibold text-ink-2">
                 Audio export
               </span>
             )}
@@ -1214,8 +1214,8 @@ function LocalMediaStudio({
                       onClick={() => setAudioBitrate(rate)}
                       className={`min-h-[36px] px-3 rounded-lg text-[13px] font-semibold tabular-nums border transition-colors duration-150 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
                         selected && !activeAudioMeta?.lossless
-                          ? "bg-[#eff6ff] border-[#2563eb] text-[#1d4ed8]"
-                          : "bg-white border-[#e2e8f0] text-[#334155] hover:bg-[#f8fafc] hover:text-[#0f172a]"
+                          ? "bg-accent-soft border-accent text-accent-text"
+                          : "bg-card border-border text-ink-2 hover:bg-surface hover:text-ink"
                       }`}
                     >
                       {rate}
@@ -1228,7 +1228,7 @@ function LocalMediaStudio({
 
           {/* Preset / Format choices */}
           {mediaMode === "video" ? (
-            <div className="divide-y divide-[#e2e8f0] border border-[#e2e8f0] rounded-xl overflow-hidden">
+            <div className="divide-y divide-border border border-border rounded-xl overflow-hidden">
               {VIDEO_PRESETS.map((preset) => {
                 const selected = videoPreset === preset.id;
                 return (
@@ -1238,20 +1238,20 @@ function LocalMediaStudio({
                     aria-pressed={selected}
                     onClick={() => setVideoPreset(preset.id)}
                     className={`w-full flex items-center justify-between gap-3 px-4 py-3 text-left transition-colors duration-150 cursor-pointer ${
-                      selected ? "bg-[#eff6ff]" : "bg-white hover:bg-[#f8fafc]"
+                      selected ? "bg-accent-soft" : "bg-card hover:bg-surface"
                     }`}
                   >
                     <div className="min-w-0">
-                      <span className="text-[15px] font-semibold text-[#0f172a] block">
+                      <span className="text-[15px] font-semibold text-ink block">
                         {preset.label}
                       </span>
-                      <span className="text-[13px] text-[#475569]">{preset.note}</span>
+                      <span className="text-[13px] text-muted-strong">{preset.note}</span>
                     </div>
                     <span
                       className={`w-5 h-5 rounded-full flex items-center justify-center border shrink-0 ${
                         selected
-                          ? "bg-[#2563eb] border-[#2563eb] text-white"
-                          : "border-[#cbd5e1] bg-white"
+                          ? "bg-accent border-accent text-white"
+                          : "border-border-strong bg-card"
                       }`}
                     >
                       {selected ? <Check size={12} aria-hidden="true" /> : null}
@@ -1261,7 +1261,7 @@ function LocalMediaStudio({
               })}
             </div>
           ) : (
-            <div className="divide-y divide-[#e2e8f0] border border-[#e2e8f0] rounded-xl overflow-hidden">
+            <div className="divide-y divide-border border border-border rounded-xl overflow-hidden">
               {AUDIO_FORMATS.map((fmt) => {
                 const selected = audioFormat === fmt.id;
                 return (
@@ -1271,20 +1271,20 @@ function LocalMediaStudio({
                     aria-pressed={selected}
                     onClick={() => setAudioFormat(fmt.id)}
                     className={`w-full flex items-center justify-between gap-3 px-4 py-3 text-left transition-colors duration-150 cursor-pointer ${
-                      selected ? "bg-[#eff6ff]" : "bg-white hover:bg-[#f8fafc]"
+                      selected ? "bg-accent-soft" : "bg-card hover:bg-surface"
                     }`}
                   >
                     <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 min-w-0">
-                      <span className="text-[15px] font-semibold text-[#0f172a]">
+                      <span className="text-[15px] font-semibold text-ink">
                         {fmt.label}
                       </span>
-                      <span className="text-[13px] text-[#475569]">{fmt.note}</span>
+                      <span className="text-[13px] text-muted-strong">{fmt.note}</span>
                     </div>
                     <span
                       className={`w-5 h-5 rounded-full flex items-center justify-center border shrink-0 ${
                         selected
-                          ? "bg-[#2563eb] border-[#2563eb] text-white"
-                          : "border-[#cbd5e1] bg-white"
+                          ? "bg-accent border-accent text-white"
+                          : "border-border-strong bg-card"
                       }`}
                     >
                       {selected ? <Check size={12} aria-hidden="true" /> : null}
@@ -1296,15 +1296,15 @@ function LocalMediaStudio({
           )}
 
           {/* Trim Start / End */}
-          <div className="border-t border-[#e2e8f0] pt-4 space-y-2.5">
-            <span className="block text-sm font-medium text-[#334155]">
+          <div className="border-t border-border pt-4 space-y-2.5">
+            <span className="block text-sm font-medium text-ink-2">
               Trim timestamps (optional)
             </span>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label
                   htmlFor="local-clip-start"
-                  className="block text-[13px] font-medium text-[#334155] mb-1.5"
+                  className="block text-[13px] font-medium text-ink-2 mb-1.5"
                 >
                   Start time
                 </label>
@@ -1317,13 +1317,13 @@ function LocalMediaStudio({
                     setClipStart(e.target.value);
                     if (mediaError) setMediaError(null);
                   }}
-                  className="w-full min-h-[40px] px-3 rounded-lg border border-[#e2e8f0] bg-white text-sm tabular-nums text-[#0f172a] placeholder:text-[#64748b] focus:outline-none focus:border-[#2563eb]"
+                  className="w-full min-h-[40px] px-3 rounded-lg border border-border bg-card text-sm tabular-nums text-ink placeholder:text-muted focus:outline-none focus:border-accent"
                 />
               </div>
               <div>
                 <label
                   htmlFor="local-clip-end"
-                  className="block text-[13px] font-medium text-[#334155] mb-1.5"
+                  className="block text-[13px] font-medium text-ink-2 mb-1.5"
                 >
                   End time
                 </label>
@@ -1340,28 +1340,28 @@ function LocalMediaStudio({
                     setClipEnd(e.target.value);
                     if (mediaError) setMediaError(null);
                   }}
-                  className="w-full min-h-[40px] px-3 rounded-lg border border-[#e2e8f0] bg-white text-sm tabular-nums text-[#0f172a] placeholder:text-[#64748b] focus:outline-none focus:border-[#2563eb]"
+                  className="w-full min-h-[40px] px-3 rounded-lg border border-border bg-card text-sm tabular-nums text-ink placeholder:text-muted focus:outline-none focus:border-accent"
                 />
               </div>
             </div>
             {!trimValidation.valid && trimValidation.error ? (
-              <p role="alert" className="text-[13px] text-[#b91c1c]">
+              <p role="alert" className="text-[13px] text-error">
                 {trimValidation.error}
               </p>
             ) : null}
           </div>
 
           {mediaError ? (
-            <p role="alert" className="text-sm text-[#b91c1c]">
+            <p role="alert" className="text-sm text-error">
               {mediaError}
             </p>
           ) : null}
         </div>
 
         {/* Footer Action Bar */}
-        <div className="px-5 sm:px-6 py-4 bg-[#f8fafc] border-t border-[#e2e8f0] space-y-2">
+        <div className="px-5 sm:px-6 py-4 bg-surface border-t border-border space-y-2">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <span className="text-sm font-medium text-[#334155] truncate tabular-nums">
+            <span className="text-sm font-medium text-ink-2 truncate tabular-nums">
               {summaryText}
               {clipStart.trim() || clipEnd.trim()
                 ? ` · ${clipStart.trim() || "00:00"}–${clipEnd.trim() || "end"}`
@@ -1371,14 +1371,14 @@ function LocalMediaStudio({
             <button
               type="submit"
               disabled={!trimValidation.valid}
-              className="inline-flex items-center justify-center gap-2 min-h-[44px] px-6 rounded-xl bg-[#2563eb] hover:bg-[#1d4ed8] disabled:opacity-55 text-white text-[15px] font-semibold transition-colors duration-150 shrink-0 cursor-pointer disabled:cursor-not-allowed active:translate-y-px"
+              className="inline-flex items-center justify-center gap-2 min-h-[44px] px-6 rounded-xl bg-accent hover:bg-accent-hover disabled:opacity-55 text-white text-[15px] font-semibold transition-colors duration-150 shrink-0 cursor-pointer disabled:cursor-not-allowed active:translate-y-px"
             >
               <ArrowDownToLine size={17} aria-hidden="true" />
               <span>Convert & Save</span>
             </button>
           </div>
 
-          <p className="text-[13px] text-[#475569] sm:text-right">
+          <p className="text-[13px] text-muted-strong sm:text-right">
             Processed locally in your browser — files never leave your device.
           </p>
         </div>
